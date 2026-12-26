@@ -136,3 +136,32 @@ let bonusEntry = RAGameListEntry(id: 900, title: "Super Mario Bros. [Subset - Bo
     #expect(try await m.subsets(gameId: 900, consoleId: 7).isEmpty)  // asking about a subset itself
     #expect(try await matcher(.hash("abc")).subsets(gameId: 1446, consoleId: 7).isEmpty)  // no subsets
 }
+
+// RA lists some games under several names: "Spirits & Spells | Castleween".
+@Test func matchesAnyOfAGamesNames() async throws {
+    let both = RAGameListEntry(id: 5, title: "Mario Brothers, The | Super Mario Bros.", consoleId: 7, consoleName: "NES", imageIcon: "", numAchievements: 3, hashes: [])
+    let r = try await matcher(.hash("zzz"), lists: [7: [both]]).resolve(smb())
+    #expect(r == .matched(gameId: 5, consoleId: 7, verification: .unrecognizedHash))
+    #expect(Titles.keys("~Hack~ A | B [Subset - Bonus]") == ["a", "b"])
+}
+
+// A prototype or hack with the game's name isn't what an unknown ROM with that name most likely is.
+@Test func nameMatchPrefersTheReleasedGame() async throws {
+    let proto = RAGameListEntry(id: 2, title: "~Prototype~ Super Mario Bros.", consoleId: 7, consoleName: "NES", imageIcon: "", numAchievements: 9, hashes: [])
+    let r = try await matcher(.hash("zzz"), lists: [7: [proto, smbEntry]]).resolve(smb())
+    #expect(r == .matched(gameId: smbEntry.id, consoleId: 7, verification: .unrecognizedHash))
+}
+
+// Shortcut names aren't file names: slashes and dots belong to the title.
+@Test func shortcutNamesKeepTheirPunctuation() async throws {
+    func matched(_ name: String, _ raTitle: String) async throws -> Bool {
+        let game = RAGameListEntry(id: 5, title: raTitle, consoleId: 7, consoleName: "NES", imageIcon: "", numAchievements: 3, hashes: [])
+        let s = ShortcutInfo(appid: 1, name: name, exe: raExe, launchOptions: "-L \"/c/fceumm_libretro.dylib\" \"/r/nes/rom1.nes\"")
+        return try await matcher(.hash("zzz"), lists: [7: [game]]).resolve(s) == .matched(gameId: 5, consoleId: 7, verification: .unrecognizedHash)
+    }
+    #expect(try await matched(".hack//Infection", ".hack//Infection"))
+    #expect(try await matched("Kingdom Hearts 358/2 Days", "Kingdom Hearts 358/2 Days"))
+    #expect(try await matched("M.U.S.H.A", "M.U.S.H.A."))
+    #expect(try await matched("A Bug's Life", "Bug's Life, A"))
+    #expect(try await matched("An American Tail: Fievel Goes West", "American Tail, An: Fievel Goes West"))
+}

@@ -127,10 +127,53 @@ public struct RARecentGame: Codable, Equatable, Sendable {
     public var gameId: Int
     /// nil for games RA has no last-played time for.
     public var lastPlayed: Date?
+    public var title: String?
+    public var consoleId: Int?
+    public var consoleName: String?
+    public var imageIcon: String?
+    public var imageBoxArt: String?
+    public var numAchieved: Int?
+    public var achievementsTotal: Int?
 
-    public init(gameId: Int, lastPlayed: Date?) { self.gameId = gameId; self.lastPlayed = lastPlayed }
+    public init(gameId: Int, lastPlayed: Date?, title: String? = nil, consoleId: Int? = nil, consoleName: String? = nil,
+                imageIcon: String? = nil, imageBoxArt: String? = nil, numAchieved: Int? = nil, achievementsTotal: Int? = nil) {
+        self.gameId = gameId; self.lastPlayed = lastPlayed; self.title = title; self.consoleId = consoleId
+        self.consoleName = consoleName; self.imageIcon = imageIcon; self.imageBoxArt = imageBoxArt
+        self.numAchieved = numAchieved; self.achievementsTotal = achievementsTotal
+    }
 
-    enum CodingKeys: String, CodingKey { case gameId = "GameID", lastPlayed = "LastPlayed" }
+    enum CodingKeys: String, CodingKey {
+        case gameId = "GameID", lastPlayed = "LastPlayed", title = "Title", consoleId = "ConsoleID"
+        case consoleName = "ConsoleName", imageIcon = "ImageIcon", imageBoxArt = "ImageBoxArt"
+        case numAchieved = "NumAchieved", achievementsTotal = "AchievementsTotal", numPossibleAchievements = "NumPossibleAchievements"
+    }
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        gameId = try c.decode(Int.self, forKey: .gameId)
+        lastPlayed = try c.decodeIfPresent(Date.self, forKey: .lastPlayed)
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        consoleId = try c.decodeIfPresent(Int.self, forKey: .consoleId)
+        consoleName = try c.decodeIfPresent(String.self, forKey: .consoleName)
+        imageIcon = try c.decodeIfPresent(String.self, forKey: .imageIcon)
+        imageBoxArt = try c.decodeIfPresent(String.self, forKey: .imageBoxArt)
+        numAchieved = try c.decodeIfPresent(Int.self, forKey: .numAchieved)
+        achievementsTotal = try c.decodeIfPresent(Int.self, forKey: .achievementsTotal)
+            ?? c.decodeIfPresent(Int.self, forKey: .numPossibleAchievements)
+    }
+
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        try c.encode(gameId, forKey: .gameId)
+        try c.encodeIfPresent(lastPlayed, forKey: .lastPlayed)
+        try c.encodeIfPresent(title, forKey: .title)
+        try c.encodeIfPresent(consoleId, forKey: .consoleId)
+        try c.encodeIfPresent(consoleName, forKey: .consoleName)
+        try c.encodeIfPresent(imageIcon, forKey: .imageIcon)
+        try c.encodeIfPresent(imageBoxArt, forKey: .imageBoxArt)
+        try c.encodeIfPresent(numAchieved, forKey: .numAchieved)
+        try c.encodeIfPresent(achievementsTotal, forKey: .achievementsTotal)
+    }
 }
 
 /// An achievement the user unlocked, from RA's recent unlocks.

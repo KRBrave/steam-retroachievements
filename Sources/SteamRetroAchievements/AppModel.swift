@@ -49,7 +49,8 @@ import WinSDK
                 openLog: { Task.detached { AppModel.open(AppPaths.log) } },
                 credentials: { await MainActor.run { AppModel.shared.credentials } },
                 steamState: { await MainActor.run { "\(AppModel.shared.steamState)" } },
-                chooseFolder: { await AppModel.chooseFolder() }),
+                chooseFolder: { await AppModel.chooseFolder() },
+                chooseFile: { await AppModel.chooseFile() }),
             push: { js in await AppModel.shared.run(js) },
             folderFile: AppPaths.data.appendingPathComponent("rom-folder.txt"), logFile: AppPaths.log))
         services = credentials.map { Services(credentials: $0, dataDirectory: AppPaths.data) }
@@ -63,6 +64,8 @@ import WinSDK
         case .connected: return credentials == nil ? "Connected to Steam. Sign in from Steam's library" : "Connected to Steam"
         case .connecting, .steamNotRunning: return "Waiting for Steam to open"
         case .needsRestart: return "Restart Steam to finish setup"
+        case .portTaken: return "Another program is using port 8080, which Steam needs. Close it and restart Steam"
+        case .cannotSetUp: return "Can't write to Steam's folder. The log has the details"
         }
     }
 
@@ -88,9 +91,12 @@ import WinSDK
             steamState = state
             Log.info(statusText)
             #if os(Windows)
-            Tray.status.withLock { $0 = statusText }
+            updateTray()
             #elseif os(Linux)
             // Only on first setup: a Steam that is slow to open its port at login isn't worth a notice.
+            if state == .portTaken || state == .cannotSetUp {
+                AppModel.notify("Steam RetroAchievements can't connect to Steam", statusText)
+            }
             if state == .needsRestart, freshMarker {
                 AppModel.notify("Restart Steam to finish setup", "Steam reads the setting Steam RetroAchievements needs only when it starts. On a Steam Deck, going back to Game Mode restarts it.")
             }
@@ -115,6 +121,13 @@ import WinSDK
         }
     }
 
+    #if os(Windows)
+    private func updateTray() {
+        Tray.status.withLock { $0 = statusText }
+        Tray.steam.withLock { $0 = steamState }
+    }
+    #endif
+
     /// nil on success, otherwise the error text for the Settings dialog.
     func signIn(username: String, apiKey: String) async -> String? {
         let c = RACredentials(username: username.trimmingCharacters(in: .whitespaces), apiKey: apiKey.trimmingCharacters(in: .whitespaces))
@@ -130,6 +143,9 @@ import WinSDK
         services = Services(credentials: c, dataDirectory: AppPaths.data)
         _ = setOpenAtLogin(true)
         try? marker.ensure()
+        #if os(Windows)
+        updateTray()  // no longer "Sign in…"
+        #endif
         return nil
     }
 
@@ -137,6 +153,9 @@ import WinSDK
         CredentialStore.delete()
         credentials = nil
         services = nil
+        #if os(Windows)
+        updateTray()
+        #endif
     }
 
     func setOpenAtLogin(_ on: Bool) -> Bool {
@@ -182,8 +201,10 @@ import WinSDK
 
     /// The Settings dialog asked first. Quits once the bridge reply has had time to reach Steam.
     func uninstall() {
+        steam.stop()
+        do { try marker.remove() } catch { Log.error("debug switch: \(error)") }  // first: the log goes next
         do {
-            try Uninstaller.run(UninstallPaths(marker: marker.url, dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
+            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
                                 deleteCredentials: CredentialStore.delete, disableLogin: { try? LoginItem.set(false) })
         } catch {
             Log.error("uninstall: \(error)")
@@ -271,26 +292,35 @@ import WinSDK
         #endif
     }
 
-    /// The system's folder dialog; nil when cancelled. The Linux and Windows pickers haven't been run (written on a Mac).
-    nonisolated static func chooseFolder() async -> String? {
+    nonisolated static func chooseFolder() async -> String? { await choosePath(directory: true) }
+    nonisolated static func chooseFile() async -> String? { await choosePath(directory: false) }
+
+    /// The system's folder or file dialog; nil when cancelled. The Linux and Windows pickers haven't been run (written on a Mac).
+    nonisolated private static func choosePath(directory: Bool) async -> String? {
         #if os(macOS)
         // Asking from here also gets the app permission for Desktop, Documents and external drives.
         return await MainActor.run {
             NSApp.activate(ignoringOtherApps: true)
             let panel = NSOpenPanel()
-            panel.canChooseDirectories = true
-            panel.canChooseFiles = false
+            panel.canChooseDirectories = directory
+            panel.canChooseFiles = !directory
             return panel.runModal() == .OK ? panel.url?.path : nil
         }
         #else
         return await Task.detached {
             #if os(Windows)
-            let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
-            let out = runProcess("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-STA", "-Command", script])
+            let script = directory
+                ? "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
+                : "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"
+            // PowerShell pipes text in the system's old code page otherwise, which garbles names like Pokémon.
+            let utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
+            let out = runProcess("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-STA", "-Command", utf8 + script])
             #else
             // KDE (Steam Deck desktop) has kdialog; 127 means env didn't find it. A cancel exits 1 with no output.
-            var out = runProcess("/usr/bin/env", ["kdialog", "--getexistingdirectory", NSHomeDirectory()])
-            if out.status == 127 || out.status == -1 { out = runProcess("/usr/bin/env", ["zenity", "--file-selection", "--directory"]) }
+            var out = runProcess("/usr/bin/env", ["kdialog", directory ? "--getexistingdirectory" : "--getopenfilename", NSHomeDirectory()])
+            if out.status == 127 || out.status == -1 {
+                out = runProcess("/usr/bin/env", directory ? ["zenity", "--file-selection", "--directory"] : ["zenity", "--file-selection"])
+            }
             #endif
             let path = out.output.trimmingCharacters(in: .whitespacesAndNewlines)
             return out.status == 0 && !path.isEmpty ? path : nil

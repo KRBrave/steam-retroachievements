@@ -135,6 +135,22 @@ struct EchoHandler: BridgeHandling {
     #expect((items.first?["emulatorChoices"] as? [[String: Any]])?.map { $0["id"] as? String } == ["retroarch"])
 }
 
+// The list also edits games that are already in Steam, wherever their ROM is.
+@Test func scanGamesListsShortcutsWithTheirSteamIds() async throws {
+    let root = tempDir()
+    touch(root, "snes/b.sfc")
+    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { installed(cores: ["snes9x"]) }, hasher: PathHasher(byFile: [:]))
+    let params = #"{"folder":"\#(root.path)","consoleOverrides":{},"emulatorOverrides":{},"shortcuts":["# +
+        #"{"appid":5,"name":"My Game","exe":"/A/RetroArch","launchOptions":"\"\#(root.path)/snes/b.sfc\""},"# +
+        #"{"appid":6,"name":"Elsewhere","exe":"/A/RetroArch","launchOptions":"-L /c/snes9x_libretro.so \"/other/snes/c.sfc\""},"# +
+        #"{"appid":7,"name":"Notepad","exe":"/usr/bin/notepad","launchOptions":""}]}"#
+    let items = try #require(try await call(handler, "scanGames", params)["items"] as? [[String: Any]])
+    #expect(items.map { $0["appid"] as? Int } == [5, 6])
+    #expect(items.map { $0["title"] as? String } == ["My Game", "Elsewhere"])
+    #expect(items.allSatisfy { $0["status"] as? String == "alreadyInSteam" })
+    #expect(items[1]["emulator"] as? String == "retroarch" && items[1]["consoleName"] as? String == Consoles.byID(3)?.name)
+}
+
 private func folderBridge(file: URL) -> BridgeHandler {
     BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { installed(cores: ["snes9x"]) },
                   hasher: PathHasher(byFile: [:]), folderFile: file)

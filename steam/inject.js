@@ -4,7 +4,7 @@
   window.__sra?.dispose?.();
 
   // ---------------------------------------------------------------- bridge
-  let nextId = 1;
+  let nextId = Date.now();  // never an id the script before this one used: its replies can still arrive
   const pending = new Map();
   const call = (method, params = {}, timeoutMs = 20000) => new Promise((resolve, reject) => {
     const id = nextId++;
@@ -74,9 +74,11 @@
     // Big Picture has its own window and router (Q12); the desktop library otherwise (Q2, Q3).
     surface: () => {
       const bpm = g_PopupManager.GetExistingPopup("SP BPM_uid0")?.m_popup?.document;
-      // The Big Picture window's own history; the focused one is null while another app has focus.
-      const history = SteamUIStore.WindowStore?.GamepadUIMainWindowInstance?.m_history ?? SteamUIStore.GetFocusedWindowInstance?.()?.m_history;
-      if (bpm) return { doc: bpm, bpm: true, route: history?.location?.pathname ?? "" };
+      if (bpm) {
+        // The Big Picture window's own history; the focused one is null while another app has focus.
+        const history = SteamUIStore.WindowStore?.GamepadUIMainWindowInstance?.m_history ?? SteamUIStore.GetFocusedWindowInstance?.()?.m_history;
+        return { doc: bpm, bpm: true, route: history?.location?.pathname ?? "" };
+      }
       const doc = g_PopupManager.GetExistingPopup("SP Desktop_uid0")?.m_popup?.document;
       return doc ? { doc, bpm: false, route: window.MainWindowBrowserManager?.m_lastLocation?.pathname ?? "" } : null;
     },
@@ -90,6 +92,9 @@
       setTimeout(() => done(null), 3000);
     }),
     shortcut: async (appid) => {
+      // Not installed: there's nothing to launch, so the app goes by the game's RetroAchievements id.
+      const row = library.games.get(appid);
+      if (row) return { appid, name: row.title, exe: "not installed", launchOptions: "", gameId: row.gameId, consoleId: row.consoleId };
       const d = await steamUI.details(appid);
       return { appid, name: appStore.GetAppOverviewByAppID(appid)?.display_name ?? "", exe: d?.strShortcutExe ?? "", launchOptions: d?.strShortcutLaunchOptions ?? "" };
     },
@@ -147,12 +152,19 @@
       return null;
     },
     panelHost: (doc, bpm) => steamUI.findClass(doc, bpm ? "AppDetailsContent" : "RightColumn"),
-    addGameButton: (doc) => steamUI.findClass(doc, "AddGameButton"),
+    // A Steam update that renames the class leaves the button's own text, in Steam's language, to find it by.
+    addGameButton: (doc) => {
+      const known = steamUI.findClass(doc, "AddGameButton");
+      if (known) return known;
+      const text = window.LocalizationManager?.m_mapTokens?.get("BottomBar_AddGame");
+      const label = text && [...doc.querySelectorAll("div, span, button")].find((n) => !n.childElementCount && n.textContent === text);
+      return (label?.tagName === "BUTTON" ? label : label?.parentElement) ?? null;
+    },
   };
 
   // ---------------------------------------------------------------- shortcuts (Task 9)
   const listShortcuts = safe(async () => {
-    const apps = [...appStore.m_mapApps.values()].filter((a) => a.app_type === SHORTCUT);
+    const apps = [...appStore.m_mapApps.values()].filter((a) => a.app_type === SHORTCUT && !library.games.has(a.appid));
     return Promise.all(apps.map((a) => steamUI.shortcut(a.appid)));
   });
 
@@ -176,28 +188,117 @@
     return out;
   });
 
-  // SteamGridDB art for new shortcuts. The app fetches it and only images come here. One game failing doesn't stop the others;
-  // a rate limit, rejected key or no network (which every game would hit too) ends the run.
+  // ---------------------------------------------------------------- names and artwork
+  // Images come from SteamGridDB through the app, or from the user's own files. Automatic ones only with "Download artwork" on,
+  // and only where Steam has none: an image somebody chose, or a place they left empty, is never filled over.
+  const stored = (key) => { try { return JSON.parse(localStorage.getItem(key)) ?? []; } catch (_) { return []; } };
+  const ART_KINDS = [["grid", "Cover"], ["wide", "Wide cover"], ["hero", "Hero"], ["logo", "Logo"], ["icon", "Icon"]];
+  const ART_TYPES = { grid: 0, hero: 1, logo: 2, wide: 3 };  // Steam's asset types; an icon isn't one
+  const ARTWORK_ON_KEY = "sra-artwork", ARTWORK_EMPTY_KEY = "sra-artwork-empty";
+  const artwork = {
+    on: localStorage.getItem(ARTWORK_ON_KEY) === "1",
+    edits: new Map(),    // Add Games row → what the user changed before adding it (see `dressGame`); kept while Steam runs
+    matches: new Map(),  // title or SteamGridDB id → promise of { game, images }
+    empty: new Set(stored(ARTWORK_EMPTY_KEY)),  // "appid:kind" the user chose to leave empty
+    queue: [], workers: 0,
+  };
+  const markEmpty = (appid, kind, empty) => {
+    empty ? artwork.empty.add(`${appid}:${kind}`) : artwork.empty.delete(`${appid}:${kind}`);
+    localStorage.setItem(ARTWORK_EMPTY_KEY, JSON.stringify([...artwork.empty]));
+  };
+  // Why SteamGridDB didn't deliver, for the user.
+  const artError = (e) => {
+    const text = String(e?.message ?? e);
+    return /noKey|http\(40[13]\)/.test(text) ? "This copy of the app can't download artwork." : /429/.test(text) ? "SteamGridDB is busy. Try again in a minute."
+      : "Couldn't reach SteamGridDB.";
+  };
+  // The images Steam has for a game: kind → address, null for none.
+  const artOf = (appid) => {
+    const overview = appStore.GetAppOverviewByAppID(appid);
+    if (!overview) return null;  // Steam has not published this shortcut yet.
+    return { ...Object.fromEntries(Object.entries(ART_TYPES).map(([kind, type]) => [kind, appStore.GetCustomImageURLs(overview, type)?.[0] ?? null])),
+      icon: appStore.GetIconURLForApp(overview) ?? null };
+  };
+  // What SteamGridDB has for a title (or a game picked by hand): { game: { id, name, year } | undefined, images: { kind: { url, thumb } } }.
+  // Three at a time, `first` ones ahead of the rest. A failure isn't remembered, so asking again tries again.
+  const artMatch = (title, gameId, first = false) => {
+    const key = gameId ? `#${gameId}` : title;
+    const known = artwork.matches.get(key);
+    if (known) {
+      if (first) { const n = artwork.queue.findIndex((q) => q.key === key); if (n > 0) artwork.queue.unshift(...artwork.queue.splice(n, 1)); }
+      return known;
+    }
+    const answer = new Promise((resolve, reject) => artwork.queue[first ? "unshift" : "push"]({ key, resolve, reject, ask: () => call("artworkMatch", { title, gameId }, 60000) }));
+    artwork.matches.set(key, answer);
+    answer.catch(() => artwork.matches.delete(key));
+    if (artwork.workers < 3) { artwork.workers++; (async () => {
+      try {
+        for (let q; (q = artwork.queue.shift());) await q.ask().then(q.resolve, (e) => {
+          q.reject(e);
+          // A rate limit, no key or no network: every other game would hit it too.
+          if (/noKey|network|http\(/.test(e?.message)) for (const other of artwork.queue.splice(0)) other.reject(e);
+        });
+      } finally { artwork.workers--; }
+    })(); }
+    return answer;
+  };
   const applyArt = async (appid, art) => {
     await Promise.all(art.images.map((i) => SteamClient.Apps.SetCustomArtworkForApp(appid, i.data, i.ext, i.assetType)));
-    if (art.iconPath) SteamClient.Apps.SetShortcutIcon(appid, art.iconPath);
+    if (!art.iconPath) {
+      if (art.icon) throw new Error("Couldn't save the icon.");
+      return;
+    }
+    SteamClient.Apps.SetShortcutIcon(appid, art.iconPath);
+    // Steam reads the file only when it starts: until then, show it from here.
+    const overview = appStore.GetAppOverviewByAppID(appid);
+    if (overview && art.icon) { overview.icon_data = art.icon; overview.icon_data_format = "png"; }
   };
-  const addArtwork = safe(async (added) => {
-    // 3 games at a time, each fetching its 5 kinds at once: fast without tripping SteamGridDB's rate limit.
-    const queue = [...added];
-    let stop = false;
-    const worker = async () => {
-      for (let g; !stop && (g = queue.shift());) {
-        try {
-          await applyArt(g.appid, await call("artwork", { title: g.name, appid: g.appid }, 120000));
-        } catch (e) {
-          log("error", `artwork for ${g.name}: ${e?.message ?? e}`);
-          if (/network|http\((401|403|429|5\d\d)\)|timed out/.test(String(e?.message ?? e))) stop = true;
-        }
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-  });
+  // One image of a game in Steam. `pick`: { url } from SteamGridDB, { data, ext } from a file, or null for none.
+  const setArt = async (appid, kind, pick) => {
+    if (pick?.url) await applyArt(appid, await call("applyArtwork", { appid, kind, url: pick.url }, 60000));
+    else if (pick && kind === "icon") await applyArt(appid, { images: [], ...await call("saveArtworkIcon", { appid, data: pick.data }, 60000), icon: pick.data });
+    else if (pick) await applyArt(appid, { images: [{ ...pick, assetType: ART_TYPES[kind] }] });
+    else if (kind === "icon") {
+      SteamClient.Apps.SetShortcutIcon(appid, "");
+      const overview = appStore.GetAppOverviewByAppID(appid);
+      if (overview) overview.icon_data = undefined;
+    } else await SteamClient.Apps.ClearCustomArtworkForApp(appid, ART_TYPES[kind]);
+    markEmpty(appid, kind, !pick);
+  };
+  // The best image of each of `kinds`, for a game picked by hand or else found by title. Returns the kinds there was nothing for.
+  const autoArt = async (appid, title, gameId, kinds, onlyMissing = false) => {
+    if (!kinds.length) return [];
+    const art = await call("autoArtwork", { appid, title, gameId, kinds }, 120000);
+    // While a bulk download was in flight the user could have picked an image, even in Steam itself.
+    if (onlyMissing) {
+      const stillMissing = missingArt(appid);
+      kinds = kinds.filter((kind) => stillMissing.includes(kind));
+      art.images = art.images.filter((i) => kinds.some((kind) => ART_TYPES[kind] === i.assetType));
+    }
+    await applyArt(appid, art);
+    return kinds.filter((kind) => kind === "icon" ? !art.iconPath : !art.images.some((i) => i.assetType === ART_TYPES[kind]));
+  };
+  // The places Steam has nothing for and the user didn't leave empty. Not the icon: Steam always shows one, the emulator's at least.
+  const missingArt = (appid) => { const has = artOf(appid); return Object.keys(ART_TYPES).filter((kind) => has && !has[kind] && !artwork.empty.has(`${appid}:${kind}`)); };
+  // Gives a game just added its sort name and images. `edit`, all optional: { name, sortName, game: { id, name, year }, art: { kind: pick or null } }.
+  // Returns { missing: kinds without an image, error: why, if something failed }.
+  const dressGame = async (appid, title, edit = {}) => {
+    if (edit.sortName) SteamClient.Apps.SetShortcutSortAs(appid, edit.sortName);
+    const picks = Object.entries(edit.art ?? {}), out = { missing: [], error: null };
+    const failed = (e) => { out.error ??= artError(e); log("error", `artwork for ${title}: ${e?.message ?? e}`); };
+    for (const [kind, pick] of picks) await setArt(appid, kind, pick).catch((e) => { out.missing.push(kind); failed(e); });
+    if (artwork.on) {
+      const rest = ART_KINDS.map(([kind]) => kind).filter((kind) => !picks.some(([k]) => k === kind));
+      try { out.missing.push(...await autoArt(appid, title, edit.game?.id, rest)); } catch (e) { out.missing.push(...rest); failed(e); }
+    }
+    return out;
+  };
+  const setArtwork = (on) => {
+    artwork.on = on;
+    localStorage.setItem(ARTWORK_ON_KEY, on ? "1" : "0");
+    // The games that aren't installed go between SteamGridDB's images and RetroAchievements' box art.
+    if (library.games.size) appStore.m_mapApps.merge(new Map([...library.games].map(([id, row]) => [id, libraryOverview(id, row)])));
+  };
 
   // ---------------------------------------------------------------- drawing helpers
   const CSS_TEXT = `
@@ -222,11 +323,19 @@
   .sra-row.sra-hc img { box-shadow: 0 0 0 2px #e5b50d; }
   .sra-row.sra-locked { opacity: 0.6; }
   .sra-row-main { flex: 1; min-width: 0; } .sra-row-title { color: #fff; } .sra-row-side { text-align: right; flex: none; font-size: 12px; color: #8b929b; }
+  .sra-row + .sra-head, .sra-muted + .sra-head { margin-top: 16px; } .sra-row-title + .sra-notice, .sra-row-title + .sra-ok { margin-top: 8px; }
   .sra-pick { cursor: pointer; } .sra-pick:hover { background: rgba(26, 159, 255, 0.25); }
   .sra-search { display: flex; gap: 8px; padding: 12px 16px 0; }
   .sra-search select, .sra-search input { background: #0e141b; color: #fff; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 2px; padding: 6px 8px; font: inherit; }
   .sra-search input { flex: 1; }
-  .sra-folders { padding: 0 16px; }
+  .sra-install-game { display: flex; align-items: center; gap: 12px; padding: 14px 16px 4px; } .sra-install-game img { width: 48px; height: 48px; border-radius: 3px; }
+  .sra-install-game .sra-row-title { font-size: 15px; }
+  .sra-ok { color: #a1cd44; }
+  /* Read from the couch, or on a Deck's 7 inches. */
+  .sra-couch .sra-dialog { width: min(1100px, 72vw); font-size: 17px; } .sra-couch .sra-dialog-head { font-size: 20px; }
+  .sra-couch .sra-muted, .sra-couch .sra-row-side { font-size: 15px; color: #a9b2bb; } .sra-couch .sra-notice, .sra-couch .sra-error { font-size: 16px; }
+  .sra-couch .sra-row { padding: 12px; } .sra-couch .sra-install-game .sra-row-title { font-size: 20px; }
+  .sra-couch .sra-item:focus { background: rgba(255, 255, 255, 0.18); }
   .sra-btn:disabled, .sra-btn:disabled:hover { opacity: 0.5; cursor: default; background: rgba(255, 255, 255, 0.1); }
   .sra-btn.sra-danger:hover { background: #c4302b; }
   .sra-input { background: #0e141b; color: #fff; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 2px; padding: 6px 8px; font: inherit; }
@@ -258,25 +367,154 @@
   .sra-menu[data-sra] { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.7); }
   .sra-missable { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 2px; background: rgba(229, 181, 13, 0.18); color: #e5b50d; font-size: 11px; line-height: 16px; }
   :has(> .sra-missable-mark) { position: relative; }
-  .sra-dialog.sra-art-dialog { width: min(960px, 94vw); height: 80vh; }
-  .sra-art-dialog .sra-dialog-body { flex: 1; min-height: 0; }
-  .sra-art-tag { margin-left: 8px; padding: 0 5px; border-radius: 2px; background: rgba(26, 159, 255, 0.2); color: #67c1f5; font-size: 11px; line-height: 16px; }
-  .sra-art-tabs { display: flex; gap: 6px; align-items: center; margin: 8px 0 12px; }
-  .sra-art-tabs .sra-link { margin-left: auto; }
-  .sra-art-tab { background: rgba(255, 255, 255, 0.08); color: #c6d4df; border: 0; border-radius: 2px; padding: 5px 12px; font: inherit; cursor: pointer; }
-  .sra-art-tab:hover { background: rgba(255, 255, 255, 0.16); } .sra-art-tab.sra-art-on { background: #1a9fff; color: #fff; }
-  .sra-art-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(var(--w, 150px), 1fr)); align-items: start; }
+  /* Add Games and the shortcut editor share the same preview. */
+  .sra-dialog.sra-desktop { width: min(1100px, 96vw); max-height: 94vh; font-size: 16px; line-height: 1.4; }
+  .sra-desktop *, .sra-desktop { box-sizing: border-box; }
+  .sra-desktop [hidden] { display: none !important; }
+  .sra-desktop .sra-dialog-head { padding: 12px 21px; gap: 20px; font-size: 23px; }
+  .sra-desktop .sra-btn, .sra-desktop .sra-link { font-size: 16px; min-height: 36px; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .sra-desktop .sra-btn { padding: 6px 15px; }
+  .sra-desktop .sra-primary:enabled { background: #1677c4; }
+  .sra-desktop .sra-primary { padding: 9px 23px; font-size: 17px; }
+  .sra-desktop .sra-primary:hover:enabled { background: #1a9fff; }
+  .sra-desktop .sra-input { min-width: 0; height: 37px; font-size: 16px; }
+  .sra-desktop select, .sra-desktop input[type=checkbox] { cursor: pointer; }
+  .sra-desktop input[type=checkbox] { width: 20px; height: 20px; accent-color: #167fc7; margin: 0; flex: none; }
+  .sra-desktop .sra-muted, .sra-desktop .sra-head { color: #afbfcd; font-size: 14px; }
+  .sra-desktop .sra-error { font-size: 15px; }
+  .sra-desktop .sra-footer { background: #182433; padding: 12px 21px; }
+  .sra-desktop :focus-visible { outline: 2px solid #f0f7ff !important; outline-offset: -2px; }
+  .sra-line { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-width: 0; }
+  .sra-line > .sra-input { flex: 1; }
+  .sra-cut { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .sra-game-heading { font-size: 21px; line-height: 1.35; color: white; }
+  .sra-warn { color: #ffd285; }
+  .sra-lib { margin-left: auto; font-size: 15px; color: #afbfcd; }
+  .sra-library-status { padding: 10px 21px 0; text-align: right; } .sra-library-status:empty { display: none; }
+  .sra-lib select { flex: none !important; field-sizing: content; max-width: 275px; }
+  .sra-games { height: min(800px, 94vh); }
+  .sra-folders { padding: 12px 21px; display: flex; align-items: center; gap: 10px; }
+  .sra-paths { display: flex; flex-wrap: wrap; flex: 1; gap: 6px; min-width: 0; max-height: 86px; overflow: auto; }
+  .sra-paths .sra-line { background: #ffffff0b; padding: 0 12px; color: white; max-width: 100%; }
+  .sra-paths .sra-cut { max-width: 340px; }
+  .sra-paths .sra-warn { flex: none; }
+  .sra-game-layout { display: flex; min-height: 0; flex: 1; margin: 0 21px 8px; gap: 18px; }
+  .sra-game-side { flex: 0 0 40%; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .sra-game-list { flex: 1; min-height: 0; overflow: auto; }
+  .sra-game-list .sra-head { margin: 8px 10px; }
+  .sra-game { display: flex; align-items: center; gap: 11px; background: #ffffff0a; margin-bottom: 3px; padding: 5px 11px; min-height: 52px; color: white; cursor: pointer; border-radius: 2px; }
+  .sra-game:hover { background: #30475d; }
+  .sra-game[aria-current=true] { background: #235174; }
+  .sra-game .sra-input { width: 100%; height: 34px; }
+  .sra-game .sra-row-main { font-size: 16px; }
+  .sra-game-state { flex: none; font-size: 14px; color: #bbccdb; }
+  .sra-game-state.sra-warn { color: #ffd285; }
+  .sra-mini { width: 30px; height: 45px; flex: none; display: grid; place-items: center; background: #0e1823; color: #8fa5b8; }
+  .sra-mini img, .sra-poster img, .sra-art-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .sra-mini img { max-height: 45px; }
+  .sra-plain .sra-game-side { flex: 1; }
+  .sra-plain .sra-game, .sra-plain .sra-columns { display: grid; grid-template-columns: 22px minmax(140px, 1fr) 17% 17% 18% 85px; }
+  .sra-plain .sra-game { min-height: 48px; }
+  .sra-plain .sra-columns { gap: 11px; margin-inline: 11px; }
+  .sra-plain .sra-columns > :first-child { grid-column: 2; }
+  .sra-plain .sra-columns > :is(:nth-child(2), :nth-child(3)) { padding-left: 10px; }
+  .sra-game-layout:not(.sra-plain) .sra-columns > :not(:first-child) { display: none; }
+  .sra-plain .sra-game-state { overflow-wrap: anywhere; }
+  .sra-plain .sra-value { background: none; }
+  .sra-plain .sra-game .sra-btn { min-height: 33px; }
+  .sra-game-pane { flex: 1; min-width: 0; overflow: auto; background: #121e2b; padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+  .sra-game-pane > * { flex-shrink: 0; }
+  .sra-game-pane .sra-line > .sra-muted { white-space: nowrap; }
+  .sra-scene { display: grid; grid-template-columns: 23% 1fr; gap: 11px; margin: 4px 0; }
+  .sra-poster, .sra-banner { position: relative; background: #0c141d; display: grid; place-items: center; overflow: hidden; }
+  .sra-poster { aspect-ratio: 2/3; box-shadow: 0 3px 9px #0005; }
+  .sra-poster img, .sra-banner img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .sra-banner { flex: 1; }
+  .sra-banner img.sra-logo { inset: auto auto 7% 4%; width: 43%; height: 64%; object-fit: contain; object-position: left bottom; }
+  .sra-game-page { display: flex; flex-direction: column; background: #252f3c; }
+  .sra-game-page .sra-line { height: 44px; padding: 7px 9px; color: #a2b3c4; }
+  .sra-play { background: #54a323; color: white; padding: 3px 24px; margin-right: auto; border-radius: 2px; letter-spacing: 1px; }
+  .sra-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .sra-fields label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .sra-value { background: #ffffff09; color: white; padding: 7px 10px; }
+  .sra-match { min-height: 36px; }
+  .sra-match .sra-row-main { color: white; }
+  .sra-edit-actions { border-top: 1px solid #ffffff1c; padding-top: 14px; margin-top: auto; }
+  .sra-editor { gap: 7px; padding-block: 10px; }
+  .sra-art-tabs { display: flex; gap: 5px; }
+  .sra-art-tab { flex: 1; background: #ffffff0d; border: 0; color: #dce6ef; font: inherit; padding: 9px 3px; cursor: pointer; border-radius: 2px; }
+  .sra-art-tab:hover { background: #ffffff26; } .sra-art-tab[aria-pressed=true] { color: white; background: #206493; box-shadow: inset 0 -3px #67c1f5; }
+  .sra-art-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; align-content: start; align-items: start; grid-auto-rows: max-content; overflow: auto; min-height: 135px; flex: 1; padding: 3px; }
   .sra-art-grid > .sra-muted { grid-column: 1 / -1; }
-  .sra-art-k-grid { --w: 140px; } .sra-art-k-wide { --w: 300px; } .sra-art-k-hero { --w: 300px; } .sra-art-k-logo { --w: 200px; } .sra-art-k-icon { --w: 96px; }
-  .sra-art-thumb { position: relative; cursor: pointer; border-radius: 2px; background: #0e141b; outline: 2px solid transparent; outline-offset: -2px; overflow: hidden; }
-  .sra-art-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-  .sra-art-k-grid .sra-art-thumb { aspect-ratio: 2 / 3; } .sra-art-k-wide .sra-art-thumb { aspect-ratio: 460 / 215; } .sra-art-k-hero .sra-art-thumb { aspect-ratio: 96 / 31; }
-  .sra-art-k-logo .sra-art-thumb { aspect-ratio: 2 / 1; } .sra-art-k-icon .sra-art-thumb { aspect-ratio: 1; }
-  .sra-art-k-logo .sra-art-thumb, .sra-art-k-icon .sra-art-thumb { background: conic-gradient(#1c1c1c 25%, #2a2a2a 0 50%, #1c1c1c 0 75%, #2a2a2a 0) 0 0 / 16px 16px; }
-  .sra-art-k-logo .sra-art-thumb img, .sra-art-k-icon .sra-art-thumb img { object-fit: contain; }
-  .sra-art-thumb:hover { outline-color: rgba(26, 159, 255, 0.6); } .sra-art-thumb.sra-art-on { outline-color: #1a9fff; }
-  .sra-art-check { display: none; position: absolute; top: 4px; right: 4px; width: 18px; height: 18px; border-radius: 50%; background: #1a9fff; color: #fff; font-size: 12px; line-height: 18px; text-align: center; }
-  .sra-art-thumb.sra-art-on .sra-art-check { display: block; }
+  .sra-art-k-grid { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .sra-art-k-icon { grid-template-columns: repeat(5, minmax(0,1fr)); }
+  .sra-art-thumb { position: relative; cursor: pointer; border-radius: 2px; background: #0e141b; border: 0; padding: 0; overflow: hidden; aspect-ratio: 460/215; width: 100%; }
+  .sra-art-thumb img { position: absolute; inset: 0; }
+  .sra-art-k-grid .sra-art-thumb { aspect-ratio: 2/3; }
+  .sra-art-k-hero .sra-art-thumb { aspect-ratio: 96/31; }
+  .sra-art-k-icon .sra-art-thumb { aspect-ratio: 1; }
+  .sra-art-k-logo img, .sra-art-k-icon img { object-fit: contain; padding: 6px; }
+  .sra-art-thumb:hover { outline: 2px solid white; }
+  .sra-art-thumb[aria-pressed=true] { outline: 2px solid #1a9fff; }
+  .sra-art-thumb[aria-pressed=true]::after { content: "✓"; position: absolute; top: 5px; right: 5px; width: 23px; border-radius: 50%; background: #1677c4; box-shadow: 0 1px 4px #0009; color: white; font-size: 16px; line-height: 23px; }
+  .sra-loading { background: #25394b; }
+  @media (prefers-reduced-motion: no-preference) {
+    .sra-loading { animation: sra-pulse 1.3s ease-in-out infinite alternate; }
+    @keyframes sra-pulse { to { background: #354e66; } }
+    .sra-game { transition: background-color 130ms ease-out; }
+  }
+  .sra-art-message:empty { display: none; }
+  .sra-art-message { display: flex; gap: 12px; align-items: center; color: #ffd285; }
+  .sra-dialog.sra-single { width: min(660px, 96vw); height: min(682px, 94vh); }
+  .sra-dialog.sra-small { width: min(640px, 96vw); }
+  .sra-small .sra-dialog-body { padding: 26px 30px; display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+  .sra-small .sra-poster { width: 66px; flex: none; }
+  .sra-small progress { width: 100%; height: 10px; appearance: none; margin: 12px 0; }
+  .sra-small progress::-webkit-progress-bar { background: #0e141b; }
+  .sra-small progress::-webkit-progress-value { background: #1a9fff; }
+  .sra-dialog.sra-settings { width: min(796px, 96vw); max-height: 88vh; }
+  .sra-settings .sra-account { justify-content: space-between; background: #ffffff0a; padding: 6px 14px; color: white; }
+  .sra-settings .sra-form { padding: 6px 26px 24px; }
+  .sra-emulator, .sra-settings .sra-check, .sra-settings .sra-toggle { background: #ffffff0a; padding: 5px 14px; margin: 3px 0; color: white; }
+  .sra-emulator { display: grid; grid-template-columns: 1fr 110px 90px 156px; align-items: center; }
+  .sra-emulator .sra-link { justify-self: start; }
+  .sra-settings label.sra-toggle { flex-direction: row; padding: 14px; cursor: pointer; gap: 12px; }
+  .sra-toggle .sra-muted { margin-top: 4px; font-size: 15px; }
+  .sra-settings .sra-toggle input { appearance: none; width: 45px; height: 25px; border-radius: 14px; background: #101a25; border: 1px solid #849aab; padding: 3px; }
+  .sra-toggle input::before { content: ""; display: block; width: 17px; height: 17px; background: #b5c6d4; border-radius: 50%; }
+  .sra-toggle input:checked { background: #1677c4; }
+  .sra-toggle input:checked::before { transform: translateX(20px); background: white; }
+  @media (max-width: 1000px) {
+    .sra-desktop, .sra-desktop .sra-btn, .sra-desktop .sra-link, .sra-desktop .sra-input, .sra-game .sra-row-main { font-size: 14px; }
+    .sra-game-layout, .sra-game, .sra-line, .sra-plain .sra-columns { gap: 7px; }
+    .sra-game-pane { padding: 12px; }
+    .sra-game-side { flex-basis: 38%; }
+    .sra-desktop .sra-btn { padding: 6px 9px; }
+  }
+  .sra-desktop .sra-link:disabled { color: #8999a8; cursor: default; }
+  .sra-games input[type=checkbox]:disabled { appearance: none; background: #ffffff10; border: 1px solid #ffffff12; cursor: default; border-radius: 2px; }
+  .sra-games input[type=search]::placeholder { font-style: normal; color: #9badbd; }
+  .sra-games .sra-footer .sra-muted { font-size: 15px; }
+  .sra-mini.sra-loading { background: #34495e; }
+  .sra-mini.sra-loading svg { display: none; }
+  .sra-mini.sra-loading::after { content: ""; width: 13px; height: 13px; border-radius: 50%; border: 2px solid #708ca3; border-top-color: #c5ecff; }
+  .sra-game .sra-mini.sra-loading { animation: none; }
+  .sra-game > .sra-hint { display: none; }
+  .sra-plain .sra-game > .sra-hint { display: flex; grid-column: 2 / -1; font-size: 14px; color: #c6d4df; }
+  .sra-game-pane:has(.sra-hint) { gap: 8px; }
+  .sra-hint .sra-link { min-height: 26px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .sra-loading.sra-in-view::after { animation: sra-spin 1s linear infinite; }
+    @keyframes sra-spin { to { transform: rotate(360deg); } }
+  }
+  .sra-folder-entry { margin: 0 21px 10px; }
+  .sra-game-layout:not(.sra-plain) .sra-game > :is(.sra-value, select, button) { display: none; }
+  .sra-game-layout:not(.sra-plain) .sra-game-state { max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sra-desktop .sra-hit { width: 100%; margin: 2px 0; justify-content: space-between; text-align: left; padding: 12px; }
+  .sra-search-game { display: grid; gap: 6px; }
+  .sra-single .sra-art-message:not(:empty) { padding: 8px 20px; }
+  .sra-small .sra-primary { margin-left: auto; min-width: 138px; }
+  .sra-small .sra-footer .sra-link { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
   .sra-missable-mark { position: absolute; top: 0; right: 0; width: 14px; height: 14px; border-radius: 0 0 0 3px; background: #e5b50d; color: #000; font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; }
   /* Leaderboards: Steam's dark panels, its blue for you, RetroAchievements' gold, silver and bronze for the top three. */
   .sra-lb-kind { display: inline-flex; flex: none; width: 32px; height: 32px; border-radius: 3px; align-items: center; justify-content: center; background: rgba(103, 193, 245, 0.12); color: #67c1f5; }
@@ -635,8 +873,8 @@
         p.notice && el(doc, "div", { class: "sra-notice" }, p.notice),
         el(doc, "div", { class: "sra-actions" },
           el(doc, "button", { class: "sra-link", onclick: () => call("openURL", { url: g.raURL }) }, "View on RetroAchievements"),
-          el(doc, "button", { class: "sra-link", onclick: () => openChooser(p.consoleId) }, "Wrong game?"),
-          !current.bpm && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")),
+          !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openChooser(p.consoleId) }, "Wrong game?"),
+          !current.bpm && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")),
         p.updatedText && el(doc, "div", { class: "sra-muted" }, p.updatedText)),
       el(doc, "div", { class: c(N, "Stats", "SectionContainer") }, g.details.map((d) => row(d.label, d.value)), p.summary && row("Points", pointsText(p))))));
     const buttons = bars.map((bar) => {
@@ -664,7 +902,7 @@
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings() }, "Sign In"),
       !current?.bpm && p.state === "notMatched" && el(doc, "button", { class: steamButton, onclick: () => openChooser(p.consoleId) }, "Choose game"),
-      !current?.bpm && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")));
+      !current?.bpm && !library.games.has(current?.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")));
 
   const render = (payload) => {
     const doc = steamUI.doc();
@@ -1100,12 +1338,21 @@
   let closeOverlay = null;
   const overlay = (doc, title, ...body) => {
     closeOverlay?.();
-    const onKey = safe((e) => { if (e.key === "Escape") close(); });
+    const onKey = safe((e) => {
+      if (e.key !== "Escape") return;
+      if (node.sraBack) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.target.matches?.(".sra-fields input")) e.target.blur();
+        if (node.sraBack()) return;
+      }
+      close();
+    });
     const node = el(doc, "div", { class: "sra-overlay", onclick: (e) => { if (e.target === node) close(); } },
       el(doc, "div", { class: "sra-dialog" },
         el(doc, "div", { class: "sra-dialog-head" }, title, el(doc, "button", { class: "sra-btn", onclick: () => close() }, "Close")),
         ...body));
-    const close = () => { node.remove(); doc.removeEventListener("keydown", onKey, true); closeOverlay = null; };
+    const close = () => { node.remove(); doc.removeEventListener("keydown", onKey, true); closeOverlay = null; node.sraClosed?.(); };
     doc.addEventListener("keydown", onKey, true);
     doc.body.append(node);
     closeOverlay = close;
@@ -1139,6 +1386,7 @@
           return;
         }
         closeOverlay?.();
+        syncLibrary();
         if (current?.appid === appid) render(payload);
       } }, el(doc, "img", { src: g.iconURL, alt: "" }),
         el(doc, "div", { class: "sra-row-main" }, el(doc, "div", { class: "sra-row-title" }, g.title)),
@@ -1151,75 +1399,255 @@
     search();
   };
 
-  // "Choose artwork": pick the SteamGridDB game, then the exact images; each click applies at once (Steam asset types: 0 cover, 3 wide, 1 hero, 2 logo).
-  const ART_KINDS = [["grid", "Cover"], ["wide", "Wide Cover"], ["hero", "Hero"], ["logo", "Logo"], ["icon", "Icon"]];
-  const openArtwork = safe(async (appid, name) => {
-    const doc = steamUI.doc();
-    if (!doc) return;
-    const input = el(doc, "input", { class: "sra-input", type: "search", placeholder: "Search SteamGridDB", value: name ?? "", spellcheck: "false" });
-    const body = el(doc, "div", { class: "sra-dialog-body" });
-    const status = el(doc, "div", { class: "sra-muted" });
-    const useAll = el(doc, "button", { class: "sra-btn", style: "display: none" }, "Use All Best");
-    let seq = 0, gameId = null, kind = "grid", applied = {};
-    const say = (text, bad) => { status.className = bad ? "sra-error" : "sra-muted"; status.textContent = text; };
-    const fail = (what, e) => { log("error", `${what}: ${e?.message ?? e}`); say(`${what} failed (${e?.message ?? e}). Try again.`, true); };
-
-    const showGames = async () => {
-      const mine = ++seq;
-      gameId = null;
-      useAll.style.display = "none";
-      body.replaceChildren(el(doc, "div", { class: "sra-muted" }, "Searching…"));
-      let hits;
-      try { hits = await call("artworkSearch", { query: input.value }, 30000); } catch (e) { fail("Search", e); body.replaceChildren(); return; }
-      if (mine !== seq) return;
-      say("");
-      body.replaceChildren(...(hits.length ? hits : [null]).map((g) => !g ? el(doc, "div", { class: "sra-muted" }, "No games found.")
-        : el(doc, "div", { class: "sra-row sra-pick", onclick: () => { gameId = g.id; applied = {}; useAll.style.display = ""; showOptions(); } },
-          el(doc, "div", { class: "sra-row-main" }, el(doc, "span", { class: "sra-row-title" }, g.name), g.verified && el(doc, "span", { class: "sra-art-tag" }, "Verified")),
-          el(doc, "div", { class: "sra-row-side" }, g.year ? String(g.year) : ""))));
-    };
-
-    const showOptions = async () => {
-      const mine = ++seq, k = kind;
-      const grid = el(doc, "div", { class: `sra-art-grid sra-art-k-${k}` }, el(doc, "div", { class: "sra-muted" }, "Loading…"));
-      body.replaceChildren(el(doc, "div", { class: "sra-art-tabs" },
-        ART_KINDS.map(([id, label]) => el(doc, "button", { class: "sra-art-tab" + (id === k ? " sra-art-on" : ""), onclick: () => { kind = id; showOptions(); } }, label)),
-        el(doc, "button", { class: "sra-link", onclick: () => showGames() }, "Other games")), grid);
-      let options;
-      try { options = await call("artworkOptions", { gameId, kind: k }, 30000); } catch (e) { fail("Loading images", e); grid.replaceChildren(); return; }
-      if (mine !== seq) return;
-      grid.replaceChildren(...(options.length ? options : [null]).map((o) => !o ? el(doc, "div", { class: "sra-muted" }, "No images for this game.") : el(doc, "div", {
-        class: "sra-art-thumb" + (applied[k] === o.url ? " sra-art-on" : ""),
-        title: [o.style, o.width && `${o.width}x${o.height}`, o.author && `by ${o.author}`].filter(Boolean).join(" · "),
-        onclick: async (e) => {
-          const tile = e.currentTarget;
-          say("Applying…");
-          try {
-            const r = await call("applyArtwork", { appid, kind: k, url: o.url }, 60000);
-            await applyArt(appid, { images: r.image ? [r.image] : [], iconPath: r.iconPath });
-            applied[k] = o.url;
-            for (const t of tile.parentNode?.children ?? []) t.classList.toggle("sra-art-on", t === tile);
-            say("Applied");
-          } catch (err) { fail("Applying", err); }
-        } }, el(doc, "img", { src: o.thumb, loading: "lazy", alt: "" }), el(doc, "span", { class: "sra-art-check" }, "✓"))));
-    };
-
-    useAll.addEventListener("click", safe(async () => {
-      useAll.disabled = true;
-      say("Applying…");
-      try {
-        await applyArt(appid, await call("autoArtwork", { appid, gameId }, 120000));
-        applied = {};
-        say("Applied the best of each kind");
-      } catch (e) { fail("Applying", e); }
-      useAll.disabled = false;
+  // ---------------------------------------------------------------- desktop games and artwork
+  const desktopDialog = (doc, title, style, ...body) => {
+    const node = overlay(doc, title, ...body);
+    const dialog = node.firstElementChild;
+    dialog.classList.add("sra-desktop", style);
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", title);
+    node.addEventListener("keydown", safe((e) => {
+      if (e.key !== "Tab") return;
+      const stops = [...dialog.querySelectorAll("button:enabled, input:enabled, select:enabled, textarea, [tabindex='0']")]
+        .filter((n) => n.tabIndex >= 0 && n.getClientRects().length);
+      const end = e.shiftKey ? stops.at(-1) : stops[0];
+      if (e.target === (e.shiftKey ? stops[0] : stops.at(-1)) && end) { e.preventDefault(); end.focus(); }
     }));
-    const go = el(doc, "button", { class: "sra-btn", onclick: () => showGames() }, "Search");
-    input.addEventListener("keydown", safe((e) => { if (e.key === "Enter") showGames(); }));
-    const node = overlay(doc, "Choose artwork", el(doc, "div", { class: "sra-search" }, input, go), body, el(doc, "div", { class: "sra-footer" }, status, useAll));
-    node.firstElementChild.classList.add("sra-art-dialog");
-    input.focus();
-    if (input.value) showGames();
+    dialog.querySelector("button").focus();
+    return node;
+  };
+  const gameIcon = (doc, id) => {
+    const paths = {
+      folder: "M3 5h7l2 3h9v12H3zM3 10h18", image: "M3 4h18v16H3ZM3 16l5-5 4 4 3-3 6 6M15.5 8h.1",
+      edit: "M4 15L16 3l5 5L9 20l-6 1zM14 5l5 5", download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
+      clear: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M6 18 18 6", reset: "M4 11a8 8 0 1 1 2 7M4 5v6h6",
+      heart: "M12 20 4 12C-2 4 8 0 12 7c4-7 14-3 8 5Z", plus: "M5 12h14M12 5v14",
+      settings: "M10 2h4l.7 3 2 .9 2.7-1.4 2.1 3.6-2.3 2 .1 3.4 2.2 2-2 3.6-3-1.3-2 1.1L14 22h-4l-.8-3-2-1.1-2.8 1.3-2-3.6L4.6 14v-4L2.4 8.2l2-3.6 3 1.3 2-1ZM12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7",
+    };
+    const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = doc.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", paths[id]);
+    svg.append(path);
+    for (const [k, v] of Object.entries({ width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.8, "aria-hidden": true })) svg.setAttribute(k, v);
+    return svg;
+  };
+  const gameButton = (doc, label, onclick, style = "sra-btn", icon) =>
+    el(doc, "button", { class: style, onclick }, icon && gameIcon(doc, icon), label);
+  const gameName = (it) => it.edit.name || it.title;
+  const gameFile = (it) => it.id.startsWith("steam-") ? it.folder : it.id.split(/[\\/]/).pop();
+  const gameImage = (it, kind) => {
+    const pick = it.edit.art?.[kind];
+    if (pick !== undefined) return pick?.data ? `data:image/${pick.ext};base64,${pick.data}` : pick?.thumb || pick?.url;
+    if (it.appid) return (it.steam ??= artOf(it.appid))?.[kind];
+    const image = artwork.on && it.match?.images[kind];
+    return image?.thumb || image?.url;
+  };
+  const gamePicture = (doc, src, style, fallback) => {
+    const box = el(doc, "div", { class: style });
+    const empty = () => box.replaceChildren(fallback ?? gameIcon(doc, "image"));
+    if (src) box.append(el(doc, "img", { src, alt: "", onerror: empty })); else empty();
+    return box;
+  };
+
+  // Selection, search and tab changes can all overtake a network reply. Only update the still-mounted view.
+  const gameDetails = (doc, pane, it, actions) => {
+    const { back, fields, report } = actions;
+    // There is no Save button, so the editor says why.
+    const saved = el(doc, "div", { class: "sra-muted sra-row-main", role: "status" });
+    let savedTimer;
+    const rest = () => { saved.textContent = "Changes are saved as you make them"; saved.classList.remove("sra-ok"); };
+    const change = (rematch) => {
+      actions.change(rematch);
+      saved.textContent = "Saved";
+      saved.classList.add("sra-ok");
+      clearTimeout(savedTimer);
+      savedTimer = setTimeout(rest, 2000);
+    };
+    rest();
+    const link = (label, fn, icon) => gameButton(doc, label, fn, "sra-link", icon);
+    const heading = el(doc, "div", { class: "sra-game-heading sra-cut" }, gameName(it));
+    const matched = el(doc, "div", { class: "sra-row-main sra-cut" });
+    const prefix = el(doc, "span", {}, "Matched to");
+    const matchLine = el(doc, "div", { class: "sra-line sra-match" }, prefix, matched, link("Wrong game?", () => search()));
+    let kind = "grid", mode, previous, refreshArt, goBack, saving = false;
+    const update = () => {
+      heading.textContent = heading.title = gameName(it);
+      const g = it.edit.game ?? it.match?.game;
+      prefix.hidden = !g;
+      matched.textContent = matched.title = g ? g.name + (g.year ? ` (${g.year})` : "")
+        : it.failed ? "Artwork unavailable" : it.match ? "No match found" : "Looking up…";
+      refreshArt?.();
+    };
+    const display = (view, exit, ...children) => {
+      mode = view;
+      goBack = exit;
+      pane.classList.toggle("sra-editor", view === "editor");
+      pane.replaceChildren(...children.filter(Boolean));
+      pane.scrollTop = 0;
+      update();
+    };
+    const preview = (focus = true) => {
+      const scene = el(doc, "div", { class: "sra-scene" });
+      refreshArt = () => {
+        const logo = gameImage(it, "logo");
+        const hero = gamePicture(doc, gameImage(it, "hero"), "sra-banner", logo ? "" : gameName(it));
+        if (logo) hero.append(el(doc, "img", { class: "sra-logo", src: logo, alt: "", onerror: (e) => e.target.remove() }));
+        scene.replaceChildren(gamePicture(doc, gameImage(it, "grid"), "sra-poster"),
+          el(doc, "div", { class: "sra-game-page", "aria-hidden": "true" }, hero,
+            el(doc, "div", { class: "sra-line" }, el(doc, "span", { class: "sra-play" }, "▶  PLAY"), gameIcon(doc, "settings"), gameIcon(doc, "heart"))));
+      };
+      const edit = gameButton(doc, "Edit details and artwork", () => editor(), "sra-btn", "edit");
+      display("preview", back, el(doc, "div", { class: "sra-line" },
+        el(doc, "div", { class: "sra-row-main" }, heading, it.folder && el(doc, "div", { class: "sra-muted sra-cut", title: it.id }, gameFile(it))),
+        el(doc, "div", { class: "sra-muted" }, it.appid ? "Already in Steam" : "Steam library preview")), scene,
+        fields?.(it), actions.hint?.(it), matchLine,
+        el(doc, "div", { class: "sra-line sra-edit-actions" }, edit, back && link("Back to list", back)));
+      if (focus) edit.focus();
+    };
+    const search = () => {
+      previous = mode === "editor" ? editor : preview;
+      refreshArt = null;
+      const results = el(doc, "div");
+      let timer, seq = 0;
+      const run = safe(async () => {
+        const query = input.value.trim(), mine = ++seq;
+        if (!results.isConnected || !query) return;
+        results.textContent = "Searching…";
+        try {
+          const hits = await call("artworkSearch", { query }, 30000);
+          if (!results.isConnected || mine !== seq) return;
+          results.replaceChildren(...hits.map((g) => el(doc, "button", { class: "sra-btn sra-hit", onclick: () => {
+            it.edit.game = g;
+            change(true);
+            previous();
+          } }, el(doc, "span", { class: "sra-row-main sra-cut" }, g.name), String(g.year ?? ""))));
+          if (!hits.length) results.textContent = "No games found.";
+        } catch (e) {
+          if (results.isConnected && mine === seq) { results.replaceChildren(); report(artError(e), run); }
+        }
+      });
+      const input = el(doc, "input", { class: "sra-input", type: "search", value: gameName(it), "aria-label": "Search SteamGridDB",
+        oninput: () => { clearTimeout(timer); seq++; results.replaceChildren(); timer = setTimeout(run, 300); },
+        onkeydown: (e) => {
+          if (e.key === "Enter") { clearTimeout(timer); run(); }
+          if (e.key === "ArrowDown") results.firstElementChild?.focus();
+        } });
+      display("search", previous, el(doc, "div", { class: "sra-line" }, el(doc, "div", { class: "sra-game-heading" }, "Find a different game"), link("Back", () => previous())),
+        el(doc, "label", { class: "sra-search-game" }, "Search SteamGridDB", input), results);
+      input.focus(); input.select(); run();
+    };
+
+    const editor = () => {
+      const field = (key, label, initial) => {
+        const input = el(doc, "input", { class: "sra-input", value: initial, placeholder: key === "name" ? it.title : "Optional", spellcheck: "false",
+          onkeydown: (e) => { if (e.key === "Enter") { input.blur(); input.focus(); } },
+          onchange: () => {
+            const value = input.value.trim();
+            if (key === "name" && !value) { input.value = gameName(it); return; }
+            if (it.appid) {
+              if (key === "name") SteamClient.Apps.SetShortcutName(it.appid, value);
+              else SteamClient.Apps.SetShortcutSortAs(it.appid, value);
+            }
+            it.edit[key] = value;
+            input.value = value;
+            change(key === "name" && !it.edit.game);
+          } });
+        return el(doc, "label", {}, label, input);
+      };
+      const grid = el(doc, "div");
+      const note = el(doc, "div", { class: "sra-muted sra-cut", role: "status" });
+      const tabs = el(doc, "div", { class: "sra-art-tabs" }, ART_KINDS.map(([k, label]) =>
+        gameButton(doc, label, () => { kind = k; update(); }, "sra-art-tab")));
+      let options, loaded, painted, seq = 0;
+      const apply = async (pick, reset = false) => {
+        if (saving) return;
+        const k = kind;
+        saving = true;
+        update();
+        try {
+          if (it.appid) await setArt(it.appid, k, pick);
+          const art = it.edit.art ??= {};
+          if (reset && !it.appid) delete art[k]; else art[k] = pick;
+          change(false);
+        } catch (e) {
+          report(pick?.url ? artError(e) : "Steam couldn't change this image.", () => { if (kind === k && grid.isConnected) apply(pick, reset); });
+        } finally { saving = false; if (grid.isConnected) update(); }
+      };
+      const file = gameButton(doc, "Use my own image…", async () => {
+        const k = kind;
+        const pick = await call("chooseArtworkFile", { kind }, 600000);
+        if (!grid.isConnected || kind !== k) return;
+        if (pick.error) report(pick.error); else if (pick.data) await apply(pick);
+      }, "sra-btn", "folder");
+      const clear = gameButton(doc, "Leave empty", () => apply(null), "sra-btn", "clear");
+      const reset = link("Reset to automatic", () => apply(it.match?.images[kind], true), "reset");
+      const paint = () => {
+        const current = gameImage(it, kind), pick = it.edit.art?.[kind];
+        const empty = pick === null || (pick === undefined && it.appid && artwork.empty.has(`${it.appid}:${kind}`));
+        note.textContent = saving ? "Applying image…" : empty ? "Left empty" : pick?.name || (pick ? "Selected image" : it.appid
+          ? current ? "Current image in Steam" : "No image in Steam" : artwork.on ? `Using the automatic ${ART_KINDS.find(([k]) => k === kind)[1].toLowerCase()}` : "Choose an image to add it to Steam");
+        resetAll.hidden = !Object.keys(it.edit).length;
+        file.disabled = clear.disabled = saving;
+        reset.hidden = !artwork.on && !it.appid;  // nothing's automatic then, and "Leave empty" takes a picked image away
+        reset.disabled = saving || (it.appid ? !it.match?.images[kind] : pick === undefined);
+        if (painted && painted.options === options && painted.current === current && painted.kind === kind) return;
+        painted = { options, current, kind };
+        const tiles = [...(options ?? [])];
+        if (current && !tiles.some((o) => (o.thumb || o.url) === current)) tiles.unshift({ thumb: current });
+        const focus = grid.contains(doc.activeElement) && [...grid.children].indexOf(doc.activeElement);
+        grid.replaceChildren(...tiles.map((o, i) => {
+          const src = o.thumb || o.url, active = src === current;
+          const title = [active ? "Current image" : `Image ${i + 1}`, o.width && `${o.width} × ${o.height}`, o.author].filter(Boolean).join(" · ");
+          return el(doc, "button", { class: "sra-art-thumb", title, "aria-label": title, "aria-pressed": String(active),
+            onclick: () => { if (!active && o.url) return apply(o); } },
+            el(doc, "img", { src, alt: "", loading: "lazy", onerror: (e) => { e.target.replaceWith(gameIcon(doc, "image")); } }));
+        }));
+        if (!options) for (let i = 0; i < 3; i++) grid.append(el(doc, "div", { class: "sra-art-thumb sra-loading" }));
+        else if (!options.length) grid.append(el(doc, "div", { class: "sra-muted" }, "No alternatives found. Choose a file or try a different game."));
+        if (focus !== false) grid.children[focus]?.focus({ preventScroll: true });
+      };
+      refreshArt = safe(async () => {
+        const gameId = (it.edit.game ?? it.match?.game)?.id;
+        const key = `${gameId ?? (it.failed || it.match ? "none" : "loading")}:${kind}`;
+        if (loaded === key) { paint(); return; }
+        loaded = key;
+        const mine = ++seq;
+        grid.className = `sra-art-grid sra-art-k-${kind}`;
+        grid.scrollTop = 0;
+        ART_KINDS.forEach(([k], i) => tabs.children[i].setAttribute("aria-pressed", String(k === kind)));
+        options = !gameId && (it.failed || it.match) ? [] : null;
+        paint();
+        if (!gameId) return;
+        try {
+          const hits = await call("artworkOptions", { gameId, kind }, 30000);
+          if (grid.isConnected && mine === seq) { options = hits; paint(); }
+        } catch (e) {
+          if (!grid.isConnected || mine !== seq) return;
+          options = []; paint();
+          report(artError(e), () => { loaded = null; update(); });
+        }
+      });
+      const overview = it.appid && appStore.GetAppOverviewByAppID(it.appid);
+      const exit = () => back ? back() : preview();
+      const resetAll = link("Reset game", () => {
+        it.edit = {};
+        artwork.edits.delete(it.id);
+        change(true);
+        editor();
+      });
+      display("editor", exit, el(doc, "div", { class: "sra-line" }, saved, !it.appid && resetAll, gameButton(doc, "Done", exit)),
+        el(doc, "div", { class: "sra-fields" }, field("name", "Name", gameName(it)),
+          field("sortName", "Sort name", it.edit.sortName ?? (overview?.has_custom_sort_as ? overview.custom_sort_as_display : ""))),
+        matchLine, tabs, note, grid, el(doc, "div", { class: "sra-line" }, file, clear, reset));
+      pane.querySelector("input").focus();
+    };
+    if (actions.edit) editor(); else preview(false);
+    return { update, back: () => { if (!goBack) return false; goBack(); return true; } };
+  };
+  const openArtwork = safe((appid, name) => {
+    const doc = desktopDoc();
+    if (doc && appid) gamesDialog(doc, { id: `steam-${appid}`, title: name ?? "", appid, edit: {} });
   });
 
   // ---------------------------------------------------------------- settings and add games (desktop library only)
@@ -1227,7 +1655,7 @@
   let pendingOpen = null;
   const desktopDoc = () => { const s = steamUI.surface(); return s && !s.bpm ? s.doc : null; };
   const head = (doc, text) => el(doc, "div", { class: "sra-head" }, text);
-  const signedInChanged = () => { syncPlaytimes(); if (current) { current.payload = null; load(current.appid, "getPanel"); } };
+  const signedInChanged = () => { forgetLibrary(); syncPlaytimes(); syncLibrary(); if (current) { current.payload = null; load(current.appid, "getPanel"); } };
 
   // navigator.clipboard exists in Steam's desktop window (checked 2026-11-09) but needs that window focused; execCommand is the fallback.
   const copyText = async (doc, area) => {
@@ -1235,17 +1663,24 @@
     try { area.focus(); area.select(); return doc.execCommand("copy"); } catch (_) { return false; }
   };
 
-  const openSettings = safe(async () => {
+  // The buttons outlive the app. Without this, a click on one while it isn't running did nothing.
+  const notRunning = (doc, retry) => [el(doc, "div", { class: "sra-error" }, "Steam RetroAchievements isn't answering. Open the app, then try again."),
+    el(doc, "div", { class: "sra-actions" }, el(doc, "button", { class: "sra-btn", onclick: retry }, "Try Again"))];
+  const openSettings = safe(async (back) => {
     const doc = desktopDoc();
     if (!doc) { pendingOpen = openSettings; return; }
     ensureStyle(doc);
-    const body = el(doc, "div", { class: "sra-dialog-body sra-form" });
-    overlay(doc, "Steam RetroAchievements", body);
+    const body = el(doc, "div", { class: "sra-dialog-body sra-form" }, el(doc, "div", { class: "sra-muted" }, "Loading…"));
+    const node = desktopDialog(doc, "Steam RetroAchievements", "sra-settings", body);
+    if (back) {
+      node.querySelector("button").before(gameButton(doc, "Back to Add Games", back, "sra-link"));
+      node.sraBack = () => { back(); return true; };
+    }
     const draw = safe(async () => {
-      const s = await call("settings");
+      const s = await call("settings", { shortcuts: await listShortcuts() }).catch((e) => { body.replaceChildren(...notRunning(doc, draw)); throw e; });
       const kids = [head(doc, "RetroAchievements")];
       if (s.username) {
-        kids.push(el(doc, "div", { class: "sra-actions" }, `Signed in as ${s.username}`,
+        kids.push(el(doc, "div", { class: "sra-actions sra-account" }, `Signed in as ${s.username}`,
           el(doc, "button", { class: "sra-btn", onclick: async () => { await call("signOut"); signedInChanged(); draw(); } }, "Sign Out")));
       } else {
         const user = el(doc, "input", { class: "sra-input", placeholder: "Your RetroAchievements username", autocomplete: "off", spellcheck: "false" });
@@ -1267,8 +1702,25 @@
         error, el(doc, "div", { class: "sra-actions" }, submit)));
         setTimeout(() => user.focus(), 0);
       }
-      kids.push(head(doc, "Emulators"), el(doc, "dl", { class: "sra-details" },
-        s.emulators.flatMap((e) => [el(doc, "dt", {}, e.name), el(doc, "dd", {}, e.installed ? "Installed" : "Not installed")])));
+      const emulatorError = el(doc, "div", { class: "sra-error" });
+      const locate = async (e) => {
+        emulatorError.textContent = "";
+        const r = await call("locateEmulator", { emulator: e.id }, 600000);
+        if (r.error) emulatorError.textContent = r.error; else if (r.path) draw();
+      };
+      const state = el(doc, "span", {}, artwork.on ? "On" : "Off");
+      const art = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": "Download artwork for games", onchange: () => {
+        setArtwork(art.checked);
+        state.textContent = art.checked ? "On" : "Off";
+      } });
+      art.checked = artwork.on;
+      kids.push(head(doc, "Artwork"), el(doc, "label", { class: "sra-line sra-toggle" },
+        el(doc, "div", { class: "sra-row-main" }, "Download artwork for games",
+          el(doc, "div", { class: "sra-muted" }, "Preview artwork from SteamGridDB and download it when you add games. You can always choose your own images.")), state, art));
+      kids.push(head(doc, "Emulators"), ...s.emulators.map((e) => el(doc, "div", { class: "sra-emulator", title: e.path ?? "" }, e.name,
+        el(doc, "span", { class: e.installed ? "sra-ok" : "sra-muted" }, e.installed ? "Installed" : "Not found"),
+        el(doc, "button", { class: "sra-link", "aria-label": `Locate ${e.name}`, onclick: () => locate(e) }, e.installed ? "Change…" : "Locate…"),
+        e.chosen && el(doc, "button", { class: "sra-link", "aria-label": `Find ${e.name} automatically`, onclick: async () => { await call("forgetEmulator", { emulator: e.id }); draw(); } }, "Find automatically"))), emulatorError);
       const login = el(doc, "input", { type: "checkbox", onchange: async () => { login.checked = await call("setOpenAtLogin", { on: login.checked }); } });
       login.checked = s.openAtLogin;
       const port = el(doc, "input", { type: "checkbox", onchange: async () => { port.checked = await call("setKeepDebugPort", { on: port.checked }); } });
@@ -1325,84 +1777,400 @@
     draw();
   });
 
+  // The job owns its progress, even while its window is closed.
+  let resumeGames = null;
   const openAddGames = safe(async () => {
     const doc = desktopDoc();
     if (!doc) { pendingOpen = openAddGames; return; }
     ensureStyle(doc);
-    const consoles = await call("consoles");
+    if (resumeGames) return resumeGames();
+    let consoles;
+    try { consoles = await call("consoles", {}, 5000); } catch (e) {
+      overlay(doc, "Add Games", el(doc, "div", { class: "sra-dialog-body" }, notRunning(doc, () => openAddGames())));
+      throw e;
+    }
+    gamesDialog(doc, null, consoles);
+  });
+
+  const BULK_TITLE = "Get missing artwork for games in Steam";
+  const gamesDialog = (doc, single, consoles) => {
+    const link = (label, fn, icon) => gameButton(doc, label, fn, "sra-link", icon);
+    const button = (label, fn, icon) => gameButton(doc, label, fn, "sra-btn", icon);
+    const primary = (label, fn) => gameButton(doc, label, fn, "sra-btn sra-primary");
+    const line = (...children) => el(doc, "div", { class: "sra-line" }, ...children);
+    const pane = el(doc, "div", { class: "sra-game-pane" });
+    const notice = el(doc, "div", { class: "sra-art-message", role: "status" });
     const st = { items: [], included: new Set(), consoleOverrides: {}, emulatorOverrides: {}, busy: false, added: [] };
-    const folder = el(doc, "input", { class: "sra-input", placeholder: "Add a folder: type a path", spellcheck: "false", onkeydown: (e) => { if (e.key === "Enter") addFolder(folder.value); } });
-    const folderList = el(doc, "div", { class: "sra-folders" });
-    const list = el(doc, "div", { class: "sra-dialog-body" });
-    const footer = el(doc, "div", { class: "sra-footer" });
-    const chosen = () => st.items.filter((i) => i.status === "ready" && st.included.has(i.id));
-    const drawFooter = (message = "") => footer.replaceChildren(el(doc, "div", { class: "sra-muted" }, message),
-      el(doc, "button", { class: "sra-btn", disabled: st.busy || !chosen().length ? "" : undefined, onclick: () => add() }, `Add ${chosen().length} Games to Steam`));
-    const select = (options, value, onchange) => {
-      const s = el(doc, "select", { class: "sra-input", onchange: (e) => onchange(e.target.value) }, options.map(([v, label]) => el(doc, "option", { value: v }, label)));
+    let node, selected, details, observer, visible = [], paused = false;
+    const report = (text, retry) => notice.replaceChildren(el(doc, "span", {}, text),
+      link(retry ? "Try again" : "Dismiss", () => { notice.replaceChildren(); retry?.(); }));
+    const update = (it) => {
+      it.draw?.();
+      if (it === selected) details?.update();
+    };
+    const retryMatches = () => {
+      paused = false;
+      for (const it of st.items) if (it.failed) { it.failed = false; it.request = null; it.draw?.(); }
+      if (selected && !pane.hidden) lookup(selected, true);
+      for (const it of visible) if (it.inView && !it.appid) lookup(it);
+    };
+    const lookup = safe(async (it, first = false) => {
+      if (it.match || it.failed || (!first && (it.request || !artwork.on))) return;
+      if (paused) { it.failed = true; update(it); return; }
+      const request = artMatch(gameName(it), it.edit.game?.id, first);
+      if (it.request === request) return;
+      it.request = request;
+      try {
+        const match = await request;
+        if (it.request !== request) return;
+        it.match = match;
+      } catch (e) {
+        if (it.request !== request) return;
+        it.failed = true;
+        if (/noKey|network|http\(/.test(e?.message)) {
+          paused = true;
+          for (const other of visible) if (other.inView) other.draw();
+        }
+        report(artError(e), /noKey/.test(e?.message) ? null : retryMatches);
+      }
+      update(it);
+    });
+    const select = (name, options, value, onchange) => {
+      const s = el(doc, "select", { class: "sra-input", "aria-label": name, onchange: () => onchange(s.value) },
+        options.map(([v, label]) => el(doc, "option", { value: v }, label)));
       s.value = value;
       return s;
     };
-    const drawList = () => list.replaceChildren(...st.items.map((it) => {
-      const box = el(doc, "input", { type: "checkbox", onchange: () => { box.checked ? st.included.add(it.id) : st.included.delete(it.id); drawFooter(); } });
-      box.checked = st.included.has(it.id);
-      box.disabled = it.status !== "ready";
+    const choices = (it) => {
+      const value = (text) => el(doc, "div", { class: "sra-value sra-cut", title: text }, text || "—");
       const consoleCell = it.status === "chooseConsole"
-        ? select([["", "Choose console…"], ...consoles.map((c) => [String(c.id), c.name])], "", (v) => { st.consoleOverrides[it.folder] = Number(v); scan(); })
-        : el(doc, "div", { class: "sra-row-side" }, it.consoleName ?? "");
-      // Stays up when the picked emulator can't run the game (RetroArch without the core), so the other one is still a click away.
-      const emulatorCell = it.emulatorChoices.length > 1
-        ? select(it.emulatorChoices.map((c) => [c.id, c.name]), it.emulator ?? st.emulatorOverrides[String(it.consoleId)], (v) => { st.emulatorOverrides[String(it.consoleId)] = v; scan(); })
-        : el(doc, "div", { class: "sra-row-side" }, it.emulatorChoices.find((c) => c.id === it.emulator)?.name ?? "");
-      return el(doc, "div", { class: "sra-row" }, box,
-        el(doc, "div", { class: "sra-row-main" }, el(doc, "div", { class: "sra-row-title" }, it.title), el(doc, "div", { class: "sra-muted" }, it.statusText)),
-        consoleCell, emulatorCell);
-    }));
-    const drawFolders = (folders) => folderList.replaceChildren(...folders.map((f) => el(doc, "div", { class: "sra-row" },
-      el(doc, "div", { class: "sra-row-main" }, f.path), f.missing ? el(doc, "div", { class: "sra-muted" }, "Not found") : "",
-      el(doc, "button", { class: "sra-link", onclick: () => removeFolder(f.path) }, "Remove"))));
+        ? select("Console", [["", "Choose console…"], ...consoles.map((c) => [String(c.id), c.name])], "", (v) => {
+          if (v) { st.consoleOverrides[it.folder] = Number(v); scan(); }
+        }) : value(it.consoleName);
+      const emulators = it.emulatorChoices;
+      const emulatorCell = !it.appid && emulators.length > 1
+        ? select("Emulator", emulators.map((c) => [c.id, c.name]), it.emulator ?? st.emulatorOverrides[it.consoleId], (v) => {
+          st.emulatorOverrides[it.consoleId] = v; scan();
+        }) : value(emulators.find((c) => c.id === it.emulator)?.name ?? emulators[0]?.name);
+      return [consoleCell, emulatorCell];
+    };
+    const hint = (it) => it.status === "noEmulator" && el(doc, "div", { class: "sra-line sra-hint" },
+      el(doc, "span", {}, it.statusText), link("Settings", settings));
+    // One stop in the list, even with a thousand rows. The active row's controls follow it.
+    const activeRow = (row, active) => {
+      row.setAttribute("aria-current", String(active));
+      row.tabIndex = active ? 0 : -1;
+      for (const control of row.querySelectorAll("button, select")) control.tabIndex = row.tabIndex;
+    };
+    const choose = (it, edit = false) => {
+      if (selected?.row) activeRow(selected.row, false);
+      selected = it;
+      details = null;
+      if (!single) {
+        layout.classList.toggle("sra-plain", !artwork.on && !edit);
+        pane.hidden = !it || (!artwork.on && !edit);
+        if (!it) { pane.replaceChildren(); return; }
+        activeRow(it.row, true);
+        if (pane.hidden) return;
+      }
+      const change = (rematch) => {
+        if (!it.appid && Object.keys(it.edit).length) artwork.edits.set(it.id, it.edit);
+        if (rematch) {
+          it.request = it.match = null; it.failed = false;
+          lookup(it, true);
+        }
+        update(it);
+      };
+      details = gameDetails(doc, pane, it, { change, edit, report, hint: !single ? hint : null,
+        back: !single && !artwork.on ? () => { choose(it); it.row.focus(); } : null,
+        fields: single ? null : ((item) => el(doc, "div", { class: "sra-fields" },
+          choices(item).map((control, i) => el(doc, "label", {}, i ? "Emulator" : "Console", control)))) });
+      lookup(it, true);
+    };
+    if (single) {
+      st.items = [single];
+      node = desktopDialog(doc, "Choose artwork", "sra-single", pane, notice);
+      node.sraBack = () => details?.back();
+      choose(single, true);
+      return;
+    }
+
+    const list = el(doc, "div", { class: "sra-game-list", role: "group", "aria-label": "Games" });
+    const filter = el(doc, "input", { type: "search", class: "sra-input", placeholder: "Filter games", "aria-label": "Filter games",
+      oninput: () => filterList(), onkeydown: (e) => { if (e.key === "ArrowDown") selected?.row.focus(); } });
+    const all = el(doc, "input", { type: "checkbox", "aria-label": "Select all visible games", onchange: () => {
+      for (const it of visible) if (it.status === "ready") {
+        it.box.checked = all.checked;
+        if (all.checked) st.included.add(it.id); else st.included.delete(it.id);
+      }
+      drawFooter();
+    } });
+    const layout = el(doc, "div", { class: "sra-game-layout" },
+      el(doc, "div", { class: "sra-game-side" }, line(all, filter), list), pane);
+    const add = primary("", () => run(st.items.filter((it) => st.included.has(it.id)), false));
+    const message = el(doc, "div", { class: "sra-muted", role: "status" });
+    const status = el(doc, "div", { class: "sra-muted sra-library-status" });
+    const tally = el(doc, "div", { class: "sra-muted" });
+    const footer = el(doc, "div", { class: "sra-footer" }, el(doc, "div", { class: "sra-row-main" }, tally, message, notice), add);
+    const bulk = link(BULK_TITLE, () => confirmDownload(), "download");
+    const drawFooter = (text) => {
+      if (text !== undefined) message.textContent = text;
+      const ready = visible.filter((it) => it.status === "ready");
+      const count = ready.filter((it) => st.included.has(it.id)).length;
+      all.disabled = !ready.length;
+      all.checked = !!count && count === ready.length;
+      all.indeterminate = !!count && count < ready.length;
+      const n = st.included.size, fresh = st.items.filter((it) => !it.appid).length;
+      tally.textContent = fresh ? `${n} of ${fresh} selected` : "";
+      add.disabled = st.busy || !n;
+      add.textContent = n ? `Add ${n} ${n === 1 ? "game" : "games"} to Steam` : "Add games to Steam";
+      bulk.hidden = !artwork.on || !st.items.some((it) => it.appid);
+      bulk.disabled = st.busy;
+    };
+    const row = (it) => {
+      const ready = it.status === "ready";
+      const box = it.box = el(doc, "input", { type: "checkbox", tabindex: "-1", onchange: () => {
+        box.checked ? st.included.add(it.id) : st.included.delete(it.id);
+        drawFooter();
+      } });
+      box.checked = st.included.has(it.id);
+      box.disabled = !ready;
+      const name = el(doc, "div", { class: "sra-row-main sra-cut" });
+      const state = el(doc, "div", { class: "sra-game-state" });
+      const mini = el(doc, "div", { class: "sra-mini sra-loading" });
+      let last = null;
+      it.draw = () => {
+        name.textContent = name.title = gameName(it);
+        box.setAttribute("aria-label", `Add ${gameName(it)}`);
+        const src = artwork.on && (it.inView || it === selected || it.match) ? gameImage(it, "grid") : undefined;
+        const loading = artwork.on && !it.appid && !it.match && !paused && !it.failed && it.edit.art?.grid === undefined;
+        const missing = artwork.on && !loading && !src && it.edit.art?.grid !== null;
+        if (src !== last) {
+          last = src;
+          mini.replaceChildren(src ? el(doc, "img", { src, alt: "", onerror: () => {
+            mini.replaceChildren(gameIcon(doc, "image"));
+            if (ready) { state.textContent = "Image unavailable"; state.classList.add("sra-warn"); }
+          } }) : gameIcon(doc, "image"));
+        }
+        mini.classList.toggle("sra-loading", loading);
+        state.textContent = it.status === "noEmulator" ? /^In RetroArch/.test(it.statusText) ? "Core missing" : "No emulator" : !artwork.on ? it.statusText : it.appid ? src ? "In Steam" : "No cover"
+          : !ready ? "Choose console"
+          : paused && !it.match ? "Ready" : loading ? "Loading art…" : it.failed ? "Unavailable" : missing ? "Art not found" : "Ready";
+        state.classList.toggle("sra-warn", !it.appid && (!ready || (missing && !paused)));
+      };
+      const edit = !artwork.on && button("Edit", () => choose(it, true), "edit");
+      const cells = artwork.on ? [] : choices(it);
+      it.row = el(doc, "div", { class: "sra-game", tabindex: "-1", role: "group", title: it.statusText,
+        onclick: (e) => {
+          if (e.target.closest("button,select")) return;
+          if (it !== selected || !artwork.on) choose(it);
+          it.row.focus({ preventScroll: true });
+        }, onkeydown: (e) => {
+          if (e.target !== it.row) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const next = visible[visible.indexOf(it) + (e.key === "ArrowDown" ? 1 : -1)];
+            if (next) { choose(next); next.row.focus({ preventScroll: true }); next.row.scrollIntoView({ block: "nearest" }); }
+          } else if (e.key === " ") { e.preventDefault(); box.click(); }
+          else if (e.key === "Enter") { e.preventDefault(); choose(it, true); }
+        } }, box, artwork.on && mini, name, cells, state, edit, !artwork.on && hint(it));
+      if (!artwork.on) activeRow(it.row, false);
+      it.row.game = it;
+      it.draw();
+      return it.row;
+    };
+    const filterList = (focusId) => {
+      const term = filter.value.toLowerCase().trim();
+      visible = st.items.filter((it) => !term || `${gameName(it)} ${it.consoleName ?? ""} ${it.id}`.toLowerCase().includes(term));
+      const installed = visible.filter((it) => it.appid), fresh = visible.filter((it) => !it.appid);
+      visible = [...fresh, ...installed];
+      for (const it of st.items) it.inView = false;
+      observer?.disconnect();
+      const children = [];
+      for (const [title, games] of [["Games to add", fresh], ["Already in Steam", installed]]) {
+        if (!games.length) continue;
+        children.push(el(doc, "div", { class: "sra-head sra-columns" }, el(doc, "span", {}, `${title} · ${games.length}`),
+          !artwork.on && ["Console", "Emulator", "Status"].map((label) => el(doc, "span", {}, label))));
+        for (const it of games) children.push(it.row ?? row(it));
+      }
+      if (!children.length && term) children.push(head(doc, "No games found"));
+      list.replaceChildren(...children);
+      choose(visible.find((it) => it.id === (focusId ?? selected?.id)) ?? visible[0]);
+      if (artwork.on) {
+        observer = new doc.defaultView.IntersectionObserver(safe((entries) => {
+          for (const { target, isIntersecting } of entries) {
+            const it = target.game;
+            it.inView = isIntersecting;
+            target.querySelector(".sra-mini")?.classList.toggle("sra-in-view", isIntersecting);
+            if (!isIntersecting) continue;
+            if (it.appid || paused) it.draw();
+            // A fling over hundreds of games should not queue them ahead of the ones at rest.
+            else if (!it.match) setTimeout(() => { if (it.inView && target.isConnected) lookup(it); }, 90);
+          }
+        }), { root: list });
+        for (const it of visible) observer.observe(it.row);
+      }
+      drawFooter();
+    };
+
+    const folder = el(doc, "input", { class: "sra-input", placeholder: "Type a folder path", spellcheck: "false",
+      onkeydown: (e) => { if (e.key === "Enter") addFolder(folder.value); } });
+    const paths = el(doc, "div", { class: "sra-paths" });
     const addFolder = safe(async (path) => {
       path = path?.trim();
       if (!path) return;
       const r = await call("addRomFolder", { path });
-      if (!r.error) folder.value = "";
+      if (!r.error) { folder.value = ""; entry.hidden = true; }
       await scan(r.error ?? "");
     });
-    const removeFolder = safe(async (path) => { await call("removeRomFolder", { path }); await scan(); });
-    const browse = safe(async () => { const r = await call("chooseFolder", {}, 600000); if (r.path) await addFolder(r.path); });
-    // Hashing ROMs to tell consoles apart can take a while in a big folder.
-    const scan = safe(async (message = "") => {
+    const entry = line(folder, button("Add", () => addFolder(folder.value)),
+      button("Browse…", async () => { const r = await call("chooseFolder", {}, 600000); if (r.path) await addFolder(r.path); }),
+      link("Cancel", () => { entry.hidden = true; }));
+    entry.classList.add("sra-folder-entry");
+    entry.hidden = true;
+    const folders = el(doc, "div", { class: "sra-folders" }, paths, bulk);
+    const settings = () => openSettings(() => {
+      notice.replaceChildren();
+      paused = false;
+      show(); scan();
+    });
+    const drawFolders = (rows) => {
+      paths.replaceChildren(...rows.map((f) => line(gameIcon(doc, "folder"), el(doc, "span", { class: "sra-cut", title: f.path }, f.path),
+        f.missing && el(doc, "span", { class: "sra-warn" }, "Not found"),
+        link("Remove", async () => { await call("removeRomFolder", { path: f.path }); await scan(); }))),
+        button("Add folder…", () => { entry.hidden = false; folder.focus(); }, "plus"));
+      entry.hidden = !!rows.length;
+    };
+    let scanId = 0;
+    const scan = safe(async (text = "") => {
+      const mine = ++scanId;
       st.busy = true;
       drawFooter("Scanning…");
       try {
         const r = await call("scanGames", { shortcuts: [...await listShortcuts(), ...st.added],
           consoleOverrides: st.consoleOverrides, emulatorOverrides: st.emulatorOverrides }, 180000);
+        if (mine !== scanId || !layout.isConnected) return;
         drawFolders(r.folders);
+        const old = new Map(st.items.map((it) => [it.id, it]));
         st.items = r.items;
-        st.included = new Set(r.items.filter((i) => i.status === "ready").map((i) => i.id));
-        drawList();
-        if (!message && !r.items.length) message = "No games found in these folders.";
+        for (const it of st.items) it.edit = it.appid ? old.get(it.id)?.edit ?? {} : artwork.edits.get(it.id) ?? {};
+        st.included = new Set(st.items.filter((it) => it.status === "ready" && (old.get(it.id)?.status !== "ready" || st.included.has(it.id))).map((it) => it.id));
+        filterList();
+        if (!text && !st.items.length) text = "No ROMs found in these folders.";
+        if (node.firstElementChild.firstElementChild.contains(doc.activeElement) || doc.activeElement === doc.body) (selected?.row ?? folder).focus();
+      } catch (e) {
+        text = "The scan didn't finish. Open Settings and choose Copy Diagnostics if it happens again.";
+        throw e;
       } finally {
-        st.busy = false;
-        drawFooter(message);
+        if (mine === scanId) { st.busy = false; drawFooter(text); }
       }
     });
-    const add = safe(async () => {
-      const items = chosen();
-      st.busy = true;
-      drawFooter("Adding…");
-      const results = await addShortcuts(items.map((i) => i.shortcut));
-      // Steam's details for a new shortcut lag behind the add: without this the scan below offers the same games again.
-      st.added.push(...items.filter((_, n) => !results[n].error).map((i) => i.shortcut));
-      const errors = results.filter((r) => r.error).map((r) => `${r.name}: ${r.error}`);
-      await scan([`Added ${results.length - errors.length} games to Steam.`, ...errors].join("\n"));
-      addArtwork(results.filter((r) => !r.error));  // not awaited: art never holds up the add
+    const show = () => {
+      const choice = select("Show in library", [["0", "Installed only"], ["1", "All RetroAchievements games"]], library.on ? "1" : "0", (v) => setLibrary(v === "1"));
+      const shows = el(doc, "label", { class: "sra-lib sra-line" }, "Show in library", choice);
+      const drawStatus = () => { status.textContent = library.status || (library.on
+        ? "Every game you've played on RetroAchievements. The ones you don't have get an Install button." : ""); };
+      library.onstatus = drawStatus;
+      drawStatus();
+      folders.replaceChildren(paths, artwork.on ? bulk : line(el(doc, "span", { class: "sra-muted" }, "Artwork downloads off"), link("Turn on", () => {
+        setArtwork(true);
+        for (const it of st.items) it.row = null;  // the rows have covers now
+        returnToList();
+      })));
+      node = desktopDialog(doc, "Add Games", "sra-games", status, folders, entry, layout, footer);
+      const close = node.querySelector("button");
+      close.before(shows, link("Settings", settings, "settings"));
+      node.sraBack = () => {
+        if (!entry.hidden && entry.contains(doc.activeElement)) { entry.hidden = true; return true; }
+        return details?.back();
+      };
+      node.sraClosed = () => { observer?.disconnect(); library.onstatus = null; };
+    };
+    const small = (title, body, ...actions) => desktopDialog(doc, title, "sra-small",
+      el(doc, "div", { class: "sra-dialog-body" }, body), el(doc, "div", { class: "sra-footer" }, actions));
+    const heading = (text) => el(doc, "div", { class: "sra-game-heading" }, text);
+    const returnToList = (edit) => {
+      resumeGames = null;
+      show();
+      if (edit) filter.value = "";
+      filterList(edit?.id);
+      selected?.row.focus();
+      if (edit) choose(edit, true);
+    };
+    const confirmDownload = () => {
+      const items = st.items.filter((it) => it.appid && missingArt(it.appid).some((k) => it.edit.art?.[k] === undefined));
+      const confirm = primary("Download", () => run(items, true));
+      confirm.disabled = !items.length;
+      const view = small(BULK_TITLE, [heading(items.length ? `${items.length} ${items.length === 1 ? "game" : "games"} already in Steam` : "No artwork is missing"),
+        "Your existing images and anything you left empty will stay as they are."], button("Cancel", () => returnToList()), confirm);
+      view.sraBack = () => { returnToList(); return true; };
+      confirm.focus();
+    };
+    const run = safe(async (items, download) => {
+      if (resumeGames || st.busy || !items.length) return;
+      const title = download ? BULK_TITLE : "Add Games";
+      const progress = el(doc, "progress", { max: items.length, value: 0 });
+      const count = heading(""), name = el(doc, "div", { class: "sra-cut" }), cover = el(doc, "div");
+      const body = line(cover, el(doc, "div", { class: "sra-row-main", role: "status" }, count, progress, name));
+      resumeGames = () => { node = small(title, body, "You can close this window while this finishes."); };
+      resumeGames();
+      const errors = [], missing = [], incomplete = [];
+      let done = 0, error;
+      for (const [i, it] of items.entries()) {
+        const text = gameName(it);
+        count.textContent = `${download ? "Downloading" : "Adding"} ${i + 1} of ${items.length}`;
+        progress.value = i + 1;
+        name.textContent = text;
+        cover.replaceChildren(gamePicture(doc, gameImage(it, "grid"), "sra-poster"));
+        try {
+          let absent;
+          if (download) {
+            const kinds = missingArt(it.appid).filter((k) => it.edit.art?.[k] === undefined);
+            absent = await autoArt(it.appid, text, it.edit.game?.id, kinds, true);
+            if (kinds.length > absent.length) done++;
+          } else {
+            const shortcut = { ...it.shortcut, name: text };
+            const [r] = await addShortcuts([shortcut]);
+            if (r.error || !r.appid) { errors.push(`${text}: ${r.error || "Steam couldn't add this game."}`); continue; }
+            // Steam can take a few seconds to include the new shortcut in its own list.
+            st.added.push({ ...shortcut, appid: r.appid });
+            it.appid = r.appid;
+            it.status = "alreadyInSteam"; it.statusText = "Already in Steam";
+            st.included.delete(it.id);
+            artwork.edits.delete(it.id);
+            done++;
+            const result = await dressGame(r.appid, text, it.edit);
+            absent = result.missing;
+            for (const k of absent) if (it.edit.art) delete it.edit.art[k];
+            error ??= result.error;
+          }
+          if (absent.includes("grid")) missing.push(it);
+          else if (absent.length) incomplete.push(it);
+        } catch (e) {
+          if (it.appid) { error ??= artError(e); incomplete.push(it); }
+          else errors.push(`${text}: ${e?.message ?? e}`);
+        }
+        it.steam = it.row = null;
+      }
+      const summary = download ? `Artwork downloaded for ${done} ${done === 1 ? "game" : "games"}` : `${done} ${done === 1 ? "game" : "games"} added to Steam`;
+      const names = (games) => games.slice(0, 3).map(gameName).join(", ") + (games.length > 3 ? ` and ${games.length - 3} more` : "");
+      const result = [heading(summary)];
+      if (missing.length) result.push(el(doc, "div", { class: "sra-warn" }, `${missing.length} without a cover: ${names(missing)}`));
+      if (incomplete.length) result.push(el(doc, "div", { class: "sra-warn" }, `Some artwork wasn't found for ${names(incomplete)}.`));
+      if (error) result.push(el(doc, "div", {}, error));
+      for (const text of errors) result.push(el(doc, "div", { class: "sra-error" }, text));
+      const fix = missing[0] ?? incomplete[0];
+      const finish = () => {
+        resumeGames = null;
+        const view = small(title, result, fix ? link(`Edit ${gameName(fix)}`, () => returnToList(fix)) : "", primary("Done", () => returnToList()));
+        view.sraBack = () => { returnToList(); return true; };
+        view.querySelector(".sra-primary").focus();
+      };
+      if (node.isConnected) finish(); else resumeGames = finish;
     });
-    overlay(doc, "Add Games", folderList,
-      el(doc, "div", { class: "sra-search" }, folder, el(doc, "button", { class: "sra-btn", onclick: () => addFolder(folder.value) }, "Add"),
-        el(doc, "button", { class: "sra-btn", onclick: () => browse() }, "Browse…")), list, footer);
+    show();
     scan();
-  });
+  };
 
   // ---------------------------------------------------------------- playtime (docs/steam-internals.md Q15)
   // RA's playtime and last-played time go where Steam keeps its own games': the overview (library sorts, Recent Games)
@@ -1562,7 +2330,7 @@
     };
     o.InitFromProto.sraOriginal = initFromProto;
   };
-  hookOverviews();
+  safe(hookOverviews)();
   // All shortcuts, or one (after it was played). Shortcuts the app no longer has playtime for go back to none.
   // A failed sync (RA or the app not answering) changes nothing and tries again in a minute; so do the games RA failed to answer for.
   let playtimeRetry = null;
@@ -1583,7 +2351,7 @@
     r.total === undefined ? forgetProgress(r.appid) : setProgress(r.appid, r);
   };
   // shortcut: a game played on another device shows up at the next hourly sync
-  const playtimeInterval = setInterval(() => syncPlaytimes(), 3600000);
+  const playtimeInterval = setInterval(() => { syncPlaytimes(); syncLibrary(); }, 3600000);
   let playtimesSynced = false;
 
   // ---------------------------------------------------------------- All Games in Big Picture (docs/steam-internals.md Q19)
@@ -1659,6 +2427,318 @@
     if (hostNode && !map?.[BTN.SECONDARY]) hostNode.SetProperties({ ...hostNode.m_Properties, actionDescriptionMap: { ...map, [BTN.SECONDARY]: "RetroAchievements" } });
   };
 
+  // ---------------------------------------------------------------- games that aren't installed (docs/steam-internals.md Q22)
+  // With "All RetroAchievements games" on, every game the user has played is in Steam's library: one without a shortcut gets an entry
+  // in Steam's app list, in memory only, marked "ready to install" so Steam draws its own Install button. Nothing is saved to Steam.
+  const LIBRARY_KEY = "sra-library", LIBRARY_ON_KEY = "sra-show-library", LIBRARY_REMOVED_KEY = "sra-library-removed";
+  const LIBRARY_ID = 0xFA000000;  // + the RA game id: the same appid every time, so Steam's favorites and collections keep working
+  const READY_TO_INSTALL = 9;     // Steam's display status
+  const library = {
+    on: localStorage.getItem(LIBRARY_ON_KEY) === "1", rows: stored(LIBRARY_KEY), removed: new Set(stored(LIBRARY_REMOVED_KEY)),
+    games: new Map(),      // appid → row, for the entries now in Steam's app list
+    installed: new Map(),  // game id → the shortcut it became, until the app's list leaves it out
+    art: new Map(),        // game id → SteamGridDB's URLs per kind, null while asking
+    alive: true, status: "", onstatus: null, timer: null, seq: 0, shortcuts: null,
+  };
+  const libraryHooks = [];
+  const libraryStatus = (text) => { library.status = text; library.onstatus?.(); };
+  // Replaces a Steam function until dispose; `make` gets the original.
+  const hookLibrary = (owner, name, make) => {
+    const now = owner?.[name], own = Object.prototype.hasOwnProperty.call(owner ?? {}, name);
+    if (typeof now !== "function") return log("error", `Steam's ${name} not found`);
+    const real = now.sraOriginal ?? now;
+    owner[name] = make(real);
+    owner[name].sraOriginal = real;
+    libraryHooks.push(() => { if (own) owner[name] = real; else delete owner[name]; });
+  };
+  const hookSteamForLibrary = () => {
+    if (libraryHooks.length) return;
+    // Steam's client knows nothing of these games: answer for it, and never pass their ids on.
+    hookLibrary(SteamClient.Apps, "RegisterForAppDetails", (real) => function (appid, callback) {
+      if (!library.games.has(appid)) return real.apply(this, arguments);
+      const timer = setTimeout(safe(() => { const row = library.games.get(appid); if (row) callback(libraryDetails(appid, row)); }), 0);
+      return { unregister: () => clearTimeout(timer) };
+    });
+    hookLibrary(SteamClient.Installs, "OpenInstallWizard", (real) => function (appids, ...rest) {
+      const ours = appids.filter((id) => library.games.has(id)), theirs = appids.filter((id) => !library.games.has(id));
+      if (ours.length) openInstall(ours[0]);
+      return theirs.length || !ours.length ? real.call(this, theirs, ...rest) : undefined;
+    });
+    // "Delete" in the game's menu: gone until the setting is switched on again.
+    hookLibrary(SteamClient.Apps, "RemoveShortcut", (real) => function (appid) {
+      const row = library.games.get(appid);
+      if (!row) return real.apply(this, arguments);
+      library.removed.add(row.gameId);
+      localStorage.setItem(LIBRARY_REMOVED_KEY, JSON.stringify([...library.removed]));
+      applyLibrary();
+    });
+    // Art comes straight from the web; asked for when Steam first draws the game, so a long list costs nothing.
+    hookLibrary(appStore, "GetCustomImageURLs", (real) => function (app, assetType) {
+      const row = library.games.get(app?.appid);
+      if (!row) return real.apply(this, arguments);
+      if (artwork.on && !library.art.has(row.gameId)) loadLibraryArt(app.appid, row);
+      const art = artwork.on ? library.art.get(row.gameId) : undefined;  // null: on its way
+      const url = art?.[["grid", "hero", "logo", "wide"][assetType]] ?? (assetType === 0 && art !== null ? row.boxArtURL : null);
+      return url ? [url] : [];
+    });
+    hookLibrary(appStore, "GetIconURLForApp", (real) => function (app) { return library.games.get(app?.appid)?.iconURL ?? real.apply(this, arguments); });
+  };
+  const artQueue = [];
+  let artWorkers = 0, artPausedUntil = 0;
+  const loadLibraryArt = (appid, row) => {
+    if (Date.now() < artPausedUntil) return;
+    library.art.set(row.gameId, null);
+    artQueue.push([appid, row]);
+    // Out of Steam's drawing: a reply changes its app list.
+    if (artWorkers < 3) { artWorkers++; setTimeout(safe(async () => {
+      try {
+        for (let next; (next = artQueue.shift());) {
+          const [id, r] = next;
+          if (!library.games.has(id)) { library.art.delete(r.gameId); continue; }  // switched off, or installed by now
+          try {
+            library.art.set(r.gameId, await call("artworkURLs", { gameId: r.gameId, title: r.title }, 60000));
+          } catch (e) {
+            // A rate limit or no network: every game would hit it, so all of them wait and ask again when next drawn.
+            artPausedUntil = Date.now() + 60000;
+            for (const [waiting, q] of [next, ...artQueue.splice(0)]) {
+              library.art.delete(q.gameId);
+              if (waiting !== id && library.games.has(waiting)) appStore.m_mapApps.set(waiting, libraryOverview(waiting, library.games.get(waiting)));  // back to the box art
+            }
+            log("error", `library artwork: ${e?.message ?? e}`);
+          }
+          if (library.games.has(id)) appStore.m_mapApps.set(id, libraryOverview(id, library.games.get(id)));  // a new entry: Steam draws it again
+        }
+      } finally { artWorkers--; }
+    }), 0); }
+  };
+  // Filled in by Steam's own initializer, which reads each field through a method of the client's message.
+  const libraryOverview = (appid, row) => {
+    const fields = { appid, display_name: row.name, display_name_elanguage: -1, app_type: SHORTCUT, visible_in_game_list: true, subscribed_to: true,
+      gameid: String((BigInt(appid) << 32n) | 0x2000000n), minutes_playtime_forever: row.minutes, minutes_playtime_last_two_weeks: 0,
+      rt_last_time_played: row.lastPlayed, rt_recent_activity_time: row.lastPlayed, rt_original_release_date: 0, rt_steam_release_date: 0,
+      xbox_controller_support: -1, most_available_clientid: "0", selected_clientid: "0",
+      per_client_data: [{ toObject: () => ({ clientid: "0", client_name: "", display_status: READY_TO_INSTALL, status_percentage: 0, installed: false, is_available_on_current_platform: true }) }],
+      store_tag: [], store_category: [], content_descriptors: [], remote_per_client_data: [] };
+    const overview = new overviewProto.constructor();
+    overview.InitFromProto(new Proxy({}, { get: (_, key) => () => fields[key] }));
+    return overview;
+  };
+  // What Steam's client answers for a shortcut, with nothing on disk.
+  const libraryDetails = (appid, row) => ({ unAppID: appid, strDisplayName: row.name, eDisplayStatus: READY_TO_INSTALL, rtLastTimePlayed: row.lastPlayed, nPlaytimeForever: row.minutes,
+    strShortcutExe: "", strShortcutStartDir: "", strShortcutLaunchOptions: "", strLaunchOptions: "", bShortcutIsVR: false, strFlatpakAppID: "",
+    strResolutionOverride: "Default", vecLanguages: [], selectedLanguage: { strShortName: "none" }, eAutoUpdateValue: 1, eCloudSync: 0, eCloudStatus: 1, bCloudEnabledForAccount: false,
+    bCloudAvailable: false, bCloudEnabledForApp: false, strCloudBytesUsed: "", strCloudBytesAvailable: "", lDiskUsageBytes: 0, lDlcUsageBytes: 0, nBuildID: 0, rtLastUpdated: 0, rtPurchased: 0,
+    iInstallFolder: -1, strInstallFolder: "", bHasAnyLocalContent: false, bIsSubscribedTo: true, eAppOwnershipFlags: 2049, eAppUpdateError: 0, strOwnerSteamID: App.m_CurrentUser.strSteamID,
+    strLockedBySteamID: "76561197960265728", unTimedTrialSecondsAllowed: 0, unTimedTrialSecondsPlayed: 0, bOverlayEnabled: true, strHomepageURL: "", strDeveloperName: "", strManualURL: "", strSelectedBeta: "",
+    vecLegacyCDKeys: [], vecChildConfigApps: [], vecBetas: [], vecDLC: [], vecMusicAlbums: [], vecScreenShots: [], nScreenshots: 0, vecPlatforms: ["windows", "osx", "linux"],
+    strCompatToolName: "", strCompatToolDisplayName: "", nCompatToolPriority: 0, vecDeckCompatTestResults: [], vecSteamOSCompatTestResults: [], vecSteamMachineCompatTestResults: [], vecSteamFrameCompatTestResults: [],
+    achievements: steamAchievements.get(appid) ?? { nTotal: 0, nAchieved: 0, vecHighlight: [], vecUnachieved: [], vecAchievedHidden: [] } });
+  // Makes Steam's app list match the setting and the last list from the app.
+  const applyLibrary = safe(() => {
+    const want = new Map(), titles = new Map();
+    for (const row of library.rows) titles.set(row.title, (titles.get(row.title) ?? 0) + 1);
+    if (library.on && library.alive && overviewProto) for (const row of library.rows) {
+      const appid = LIBRARY_ID + row.gameId;
+      if (library.removed.has(row.gameId) || appStore.m_mapApps.has(library.installed.get(row.gameId))) continue;
+      if (appStore.m_mapApps.has(appid) && !library.games.has(appid)) continue;  // a real shortcut happens to have this id
+      want.set(appid, { ...row, name: titles.get(row.title) > 1 ? `${row.title} (${row.consoleName})` : row.title });
+    }
+    const gone = [...library.games.keys()].filter((id) => !want.has(id));
+    const changed = [...want].filter(([id, row]) => !appStore.m_mapApps.has(id) || JSON.stringify(library.games.get(id)) !== JSON.stringify(row));
+    if (!gone.length && !changed.length) return;
+    if (changed.length) hookSteamForLibrary();
+    leaveGamePage(gone);
+    for (const id of gone) {
+      if (steamAchievements.has(id)) { feedSteam(id, null); steamAchievements.delete(id); }
+      forgetProgress(id);
+      library.games.delete(id);
+      appDetailsStore.m_mapAppData.delete(id);
+    }
+    for (const [id, row] of changed) library.games.set(id, row);
+    const added = new Map(changed.map(([id, row]) => [id, libraryOverview(id, row)])), drop = new Set(gone);
+    // One change for the whole list (merge and replace are MobX transactions): Steam sorts and redraws its library after each.
+    if (gone.length) appStore.m_mapApps.replace(new Map([...appStore.m_mapApps].filter(([id]) => !drop.has(id))));
+    if (added.size) appStore.m_mapApps.merge(added);
+    collectionStore.OnAppOverviewChange([...added.values()], gone);
+    for (const [id, row] of changed) setProgress(id, row);
+  });
+  // Steam's page for a game that's going away would have nothing to draw.
+  const leaveGamePage = (gone, to) => {
+    const surface = steamUI.surface();
+    if (!surface || !gone.includes(steamUI.appid(surface))) return;
+    surface.bpm ? SteamUIStore.Navigate(to ?? "/library") : MainWindowBrowserManager.m_history.push(to ?? "/library/home");
+  };
+  const syncLibrary = safe(async () => {
+    clearTimeout(library.timer);
+    if (!library.on) return;
+    const mine = ++library.seq;
+    if (!library.games.size) libraryStatus("Loading your games…");
+    let rows;
+    try {
+      rows = await call("library", { shortcuts: await listShortcuts() }, 600000);
+    } catch (e) {
+      if (mine === library.seq && library.on) { libraryStatus("Couldn't reach RetroAchievements. Trying again in a minute."); library.timer = setTimeout(() => syncLibrary(), 60000); }
+      throw e;
+    }
+    if (mine !== library.seq || !library.on) return;
+    library.rows = rows;
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(rows));
+    applyLibrary();
+    const n = library.games.size;
+    libraryStatus(n ? `Every game you've played on RetroAchievements. ${num(n)} ${n === 1 ? "isn't installed and has" : "aren't installed and have"} an Install button.`
+      : (await call("settings")).username ? "You've already added every game you've played on RetroAchievements." : "Sign in to RetroAchievements first, with the RetroAchievements button.");
+  });
+  // Another account's games, and the ones it hid, aren't this one's.
+  const forgetLibrary = () => {
+    library.seq++;
+    library.rows = [];
+    library.removed.clear();
+    [LIBRARY_KEY, LIBRARY_REMOVED_KEY].forEach((key) => localStorage.removeItem(key));
+    applyLibrary();
+  };
+  const setLibrary = (on) => {
+    if (library.on === on) return;
+    library.on = on;
+    localStorage.setItem(LIBRARY_ON_KEY, on ? "1" : "0");
+    if (on) { library.removed.clear(); localStorage.removeItem(LIBRARY_REMOVED_KEY); }
+    libraryStatus("");
+    applyLibrary();
+    syncLibrary();
+  };
+  // A shortcut added or removed anywhere in Steam changes which games are missing.
+  const watchShortcuts = () => {
+    const others = appStore.m_mapApps.size - library.games.size;
+    if (library.shortcuts !== null && library.shortcuts !== others) { clearTimeout(library.timer); library.timer = setTimeout(() => syncLibrary(), 5000); }
+    library.shortcuts = others;
+  };
+  // Without the app these games' pages and Install buttons do nothing: they leave when it stops answering, and return with it.
+  const libraryInterval = setInterval(safe(async () => {
+    if (!library.on || !library.rows.length) return;
+    let alive = true;
+    try { await call("consoles", {}, 10000); } catch (e) { alive = !/timed out/.test(e?.message); }
+    if (alive === library.alive) return;
+    library.alive = alive;
+    applyLibrary();
+  }), 20000);
+
+  // Steam's Install button on one of them: pick the ROM (from the ROM folders, or any file on the desktop), check it, add the shortcut.
+  const openInstall = safe(async (appid) => {
+    const surface = steamUI.surface(), row = library.games.get(appid);
+    if (!surface || !row) return;
+    const { doc, bpm } = surface;
+    ensureStyle(doc);
+    const body = el(doc, "div", { class: "sra-dialog-body sra-column" }), footer = el(doc, "div", { class: "sra-footer" });
+    const nav = [];
+    let seq = 0;
+    const node = overlay(doc, "Install", el(doc, "div", { class: "sra-install-game" }, el(doc, "img", { src: row.iconURL, alt: "" }),
+      el(doc, "div", {}, el(doc, "div", { class: "sra-row-title" }, row.title), el(doc, "div", { class: "sra-muted" }, row.consoleName))), body, footer);
+    // `items` can be chosen with the mouse, Enter or a controller's A.
+    const show = (nodes, foot = []) => {
+      nav.splice(0).reverse().forEach((fn) => { try { fn(); } catch (_) {} });
+      body.replaceChildren(...nodes.filter(Boolean));
+      footer.replaceChildren(...foot);
+      footer.style.display = foot.length ? "" : "none";
+      if (bpm) takeFocus(registerNav(doc, node, nav, { [BTN.OK]: "Select", [BTN.CANCEL]: "Close" })[0]);
+    };
+    const pick = (title, detail, side, onclick) => el(doc, "div", { class: "sra-row sra-pick sra-item", role: "button", tabindex: "0", onclick,
+        onkeydown: (e) => { if (e.key === "Enter") onclick(); }, onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest" }) },
+      el(doc, "div", { class: "sra-row-main" }, el(doc, "div", { class: "sra-row-title" }, title), detail && el(doc, "div", { class: "sra-muted" }, detail)), side && el(doc, "div", { class: "sra-row-side" }, side));
+    const muted = (text) => el(doc, "div", { class: "sra-muted" }, text);
+    const back = () => el(doc, "button", { class: "sra-btn", onclick: () => chooseRom() }, "Back");
+    if (bpm) {
+      // The controller only reaches what's inside Steam's focus tree for the main window; the rest of the page sits in it too.
+      const context = FocusNavController.m_rgAllContexts.find((x) => x.m_rootWindow === doc.defaultView);
+      const tree = context?.m_rgGamepadNavigationTrees.find((t) => t.id === "GamepadUI_Full_Root") ?? context?.m_LastActiveNavTree;
+      const behind = tree?.GetLastFocusedNode();
+      node.classList.add("sra-couch");
+      tree?.m_Root.m_element?.append(node);
+      node.sraClosed = () => { nav.splice(0).reverse().forEach((fn) => { try { fn(); } catch (_) {} }); takeFocus(behind); };
+      // B closes, and nothing gets to the page behind. Steam's root turns A and the D-pad into events of their own on the item, so those
+      // pass here; a direction the list didn't use stops at the dialog.
+      node.addEventListener("vgp_onbuttondown", safe((e) => {
+        const button = e.detail?.button;
+        if (button === BTN.OK || (button >= BTN.DIR_UP && button <= BTN.DIR_RIGHT)) return;
+        handled(e);
+        if (button === BTN.CANCEL) closeOverlay?.();
+      }));
+      node.addEventListener("vgp_ondirection", handled);
+    }
+
+    let found = null, limit = 100;
+    const chooseRom = async () => {
+      const mine = ++seq;
+      if (!found) {
+        show([muted("Looking in your ROM folders…")]);
+        let r;
+        try { r = await call("romCandidates", { gameId: row.gameId, consoleId: row.consoleId, title: row.title, shortcuts: await listShortcuts() }, 180000); }
+        catch (e) { if (mine === seq) failed("Looking in your ROM folders", e, "Try again"); return; }
+        if (mine !== seq || !node.isConnected) return;
+        found = r;
+      }
+      if (!found.consoleName) return show([muted(`This app can't add ${row.consoleName || "this console's"} games to Steam yet. You can still follow the achievements here.`), bpm && pick("Close", null, null, () => closeOverlay?.())]);
+      const list = (items) => items.map((i) => pick(i.name, i.folder, i.inSteam ? "Already in Steam" : null, () => check(i.path)));
+      const items = found.items.slice(0, limit), likely = items.filter((i) => i.likely), rest = items.filter((i) => !i.likely);
+      show([
+        items.length > 0 && muted("Pick your ROM. It gets checked first, then the game is added to Steam."),
+        likely.length > 0 && head(doc, "Best matches"), ...list(likely),
+        rest.length > 0 && head(doc, likely.length ? `Other ${found.consoleName} ROMs` : `Your ${found.consoleName} ROMs`), ...list(rest),
+        found.items.length > items.length && pick(`Show all ${num(found.items.length)} ROMs`, null, null, () => { limit = Infinity; chooseRom(); }),
+        !items.length && muted(`No ${found.consoleName} ROMs in ${found.folders.map((f) => f.path).join(", ") || "your ROM folders"}.${bpm ? " Put the ROM there, or install this game from Steam's desktop library to pick any file." : ""}`),
+        bpm && !items.length && pick("Close", null, null, () => closeOverlay?.()),
+      ], bpm ? [] : [muted(items.length ? "Not in the list?" : "Pick the game's ROM file."), el(doc, "button", { class: "sra-btn", onclick: async () => {
+        const r = await call("chooseRomFile", {}, 600000);
+        if (r.path && node.isConnected) check(r.path);
+      } }, "Browse…")]);
+    };
+    const failed = (what, e, again = "Back") => {
+      log("error", `${what}: ${e?.message ?? e}`);
+      show([el(doc, "div", { class: "sra-error" }, `${what} failed. Try again.`), bpm && pick(again, null, null, () => chooseRom())], bpm ? [] : [el(doc, "button", { class: "sra-btn", onclick: () => chooseRom() }, again)]);
+    };
+    const check = async (path, emulator) => {
+      const mine = ++seq, file = path.split(/[\\/]/).pop();
+      show([muted(`Checking ${file}…`)]);  // a disc image can take a while to fingerprint
+      let r;
+      try { r = await call("checkRom", { gameId: row.gameId, consoleId: row.consoleId, title: row.title, path, emulator, shortcuts: await listShortcuts() }, 180000); } catch (e) { if (mine === seq) failed("Checking this ROM", e); return; }
+      if (mine !== seq || !node.isConnected) return;
+      const right = r.status === "match", about = [el(doc, "div", { class: "sra-row-title" }, file), el(doc, "div", { class: right ? "sra-ok" : "sra-notice" }, r.message ?? "This is the right ROM.")];
+      // A ROM stands for one game: a second shortcut would take the first one's achievements along.
+      if (r.existing) return show([...about, muted(`It's already in Steam as ${r.existing.name}.`),
+        pick(`Open ${r.existing.name}`, null, null, () => { closeOverlay?.(); leaveGamePage([appid], `/library/app/${r.existing.appid}`); }),
+        r.status !== "wrongGame" && pick(`Use it for ${row.title}`, null, null, () => finish(r.existing, true)),
+        bpm && pick("Choose another ROM", null, null, () => chooseRom())], bpm ? [] : [back()]);
+      // Nothing left to ask: the right ROM and one emulator for it, or the emulator was just chosen.
+      if (r.shortcut && (emulator || (right && r.emulatorChoices.length < 2))) return install(r);
+      const names = r.shortcut ? r.emulatorChoices : r.emulatorChoices.filter((c) => c.id !== emulator && c.id !== r.emulator);
+      show([...about, r.problem && el(doc, "div", { class: "sra-notice" }, r.problem),
+        bpm && !right && pick("Choose another ROM", null, null, () => chooseRom()),  // first, so a second press of A doesn't add the wrong game
+        names.length > 0 && head(doc, right ? "Play with" : "Add it anyway with"),
+        ...names.map((c) => pick(c.name, null, right && c.id === r.emulator ? "Recommended" : null, () => c.id === r.emulator ? install(r) : check(path, c.id))),
+        bpm && right && pick("Back", null, null, () => chooseRom())], bpm ? [] : [back()]);
+    };
+    const install = async (r) => {
+      const mine = ++seq;
+      show([muted("Adding to Steam…")]);
+      const [added] = await addShortcuts([r.shortcut]);
+      if (added.error) { if (mine === seq) failed("Adding the game", added.error); return; }
+      dressGame(added.appid, row.title);  // not awaited: art never holds up the add
+      finish({ appid: added.appid, name: r.shortcut.name, exe: r.shortcut.exe, launchOptions: r.shortcut.launchOptions }, r.status !== "match");
+    };
+    // `tell`: the app has to be told which game this is, since the ROM can't say.
+    const finish = async (shortcut, tell) => {
+      if (tell) {
+        try { await call("chooseGame", { shortcut, gameId: row.gameId, consoleId: row.consoleId }, 60000); }
+        catch (e) { log("error", `chooseGame: ${e?.message ?? e}`); }
+      }
+      for (let i = 0; i < 50 && !appStore.m_mapApps.has(shortcut.appid); i++) await new Promise((done) => setTimeout(done, 100));
+      if (node.isConnected) closeOverlay?.();
+      library.installed.set(row.gameId, shortcut.appid);
+      leaveGamePage([appid], `/library/app/${shortcut.appid}`);  // the page that was open becomes the installed game's
+      applyLibrary();
+      syncPlaytimes(await steamUI.shortcut(shortcut.appid));
+    };
+    chooseRom();
+  });
+
   // ---------------------------------------------------------------- navigation
   const load = safe(async (appid, method) => {
     const shortcut = await steamUI.shortcut(appid);
@@ -1683,14 +2763,17 @@
   });
 
   let lastDoc = null, lastAppid = null;
-  const tick = safe(() => {
-    hookOverviews();
-    if (!playtimesSynced && appStore.m_bIsInitialized) { playtimesSynced = true; playtimes.forEach(applyPlaytime); syncPlaytimes(); }
+  // Every 500 ms, each on its own: a Steam update that breaks one part must not take the others, or the buttons, with it.
+  const parts = [hookOverviews, () => {
+    // The library waits for the playtimes: both identify every ROM, and the second time comes from the app's cache.
+    if (!playtimesSynced && appStore.m_bIsInitialized) { playtimesSynced = true; playtimes.forEach(applyPlaytime); applyLibrary(); Promise.resolve(syncPlaytimes()).then(() => syncLibrary()); }
+    if (library.on && playtimesSynced) watchShortcuts();
+  }, () => {
     if (current) applyDetails(current.appid);  // Steam replaces a page's details when it hears about the app again
     steamAchievements.forEach((_, id) => applyDetails(id));
     progress.forEach((_, id) => applyProgress(id));  // Steam's own reply can land after ours
     seeded.forEach((_, id) => applySeed(id));
-    syncAllGames();
+  }, () => syncAllGames(), () => {
     // A shortcut's in-game overlay: its game's achievements when the game starts, fresh ones each time the overlay opens.
     const overlayWindows = SteamUIStore.WindowStore?.OverlayWindows ?? [];
     if (overlayWindows.length) overlayDocs().forEach(ensureStyle);  // the hardcore frame, in the overlay and the windows it opens
@@ -1700,6 +2783,7 @@
       overlays.set(w, open);
       if (!seen || open) loadForOverlay(appid, seen ? "refreshPanel" : "getPanel");
     }
+  }, () => {
     // Game Mode (and Big Picture): the running game's Achievements page is in the main window, driven by the controller.
     // Fresh achievements each time it opens, like the desktop overlay.
     const gamepad = SteamUIStore.WindowStore?.GamepadUIMainWindowInstance;
@@ -1715,11 +2799,13 @@
     const stripApp = inGame ? inGameApp : Number(libraryAch?.[1]);
     if (stripApp && gamepadDoc && steamUI.isShortcut(stripApp)) ensureStrip(gamepadDoc, stripApp);
     else if (strip.node) removeStrip();
+  }, () => {
+    const surface = steamUI.surface();
+    if (surface) surface.bpm ? ensureNonSteamOptions(surface.doc) : ensureLibraryButtons(surface.doc);
+  }, () => {
     const surface = steamUI.surface();
     if (!surface) return;
-    const doc = surface.doc;
-    surface.bpm ? ensureNonSteamOptions(doc) : ensureLibraryButtons(doc);
-    const appid = steamUI.appid(surface);
+    const doc = surface.doc, appid = steamUI.appid(surface);
     // A shortcut's overview can load after its page opens (Steam just started, or the game was just added).
     if (appid !== lastAppid || doc !== lastDoc || (!current && appid && steamUI.isShortcut(appid))) {
       lastDoc?.querySelectorAll?.("[data-sra-panel]").forEach((n) => n.remove());
@@ -1735,13 +2821,21 @@
       // Not on Steam's achievements page, which takes the game page's place in Big Picture.
       render(current.payload);
     }
-    if (pendingOpen && !surface.bpm) { const open = pendingOpen; pendingOpen = null; open(); }
-  });
+  }, () => {
+    if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }
+  }].map(safe);
+  const tick = () => parts.forEach((part) => part());
 
+  let buttonMisses = 0;
   const ensureLibraryButtons = (doc) => {
     if (doc.querySelector("[data-sra-addgames]")) return;
     const steamButton = steamUI.addGameButton(doc);
-    if (!steamButton) return;
+    if (!steamButton) {
+      // Half a minute of library on screen without it: say so in the log, or "the buttons are gone" can't be told from "not connected".
+      if (/^\/library/.test(steamUI.surface()?.route ?? "") && ++buttonMisses === 60) log("error", "Steam's Add a Game button not found: no place for the app's buttons");
+      return;
+    }
+    buttonMisses = 0;
     ensureStyle(doc);
     steamButton.after(
       el(doc, "button", { class: "sra-btn sra-addgames", "data-sra-addgames": "", onclick: () => openAddGames() }, "Add Games"),
@@ -1830,6 +2924,7 @@
     }),
     // A background refresh can arrive after "Wrong game?" picked a different game: only accept the game on screen.
     update: safe((msg) => {
+      if (!appStore.m_mapApps.has(msg.appid)) return;  // removed or installed in the meantime
       if (msg.appid !== current?.appid) return feedSteam(msg.appid, msg.payload);  // a game playing with its page closed
       if (current.payload?.game && msg.payload.game?.id !== current.payload.game.id) return;
       render(msg.payload);
@@ -1848,6 +2943,11 @@
       if (allGames) { allGames.extra.set([]); allGames.computed.derivation = allGames.derivation; allGames.proto.BIsShortcut = allGames.isShortcut; }
       overlayDocs().forEach((d) => d.querySelectorAll("style[data-sra]").forEach((n) => n.remove()));
       try { lifetime?.unregister?.(); } catch (_) {}
+      clearInterval(libraryInterval);
+      clearTimeout(library.timer);
+      library.on = false;
+      applyLibrary();
+      libraryHooks.splice(0).forEach((undo) => undo());
       closeOverlay?.();
       removeStrip();
       removePanel();

@@ -14,7 +14,13 @@ public struct CDPTarget: Decodable, Equatable, Sendable {
     public let webSocketDebuggerUrl: String?
 }
 
-public enum SteamState: Equatable, Sendable { case steamNotRunning, needsRestart, connecting, connected }
+public enum SteamState: Equatable, Sendable {
+    case steamNotRunning, needsRestart, connecting, connected
+    /// Steam's folder can't be written, so Steam never learns to open its port.
+    case cannotSetUp
+    /// Something that isn't Steam answers on Steam's port.
+    case portTaken
+}
 
 public enum SteamError: Error { case notConnected, timedOut, evaluation(String) }
 
@@ -27,6 +33,10 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     nonisolated static let listURL = URL(string: "http://127.0.0.1:8080/json")!
     /// Seconds to wait for Steam to answer one DevTools command.
     nonisolated static let callTimeout = 20.0
+    /// Seconds a Steam that has its UI but never reports being ready is waited for (signed out, or an update renamed the signal).
+    nonisolated static let readyTimeout = 60.0
+    /// Polls (3 s each) between two checks that the script is still there.
+    nonisolated static let healthInterval = 5
 
     public private(set) var state: SteamState = .steamNotRunning {
         didSet { if state != oldValue { onStateChange?(state) } }
@@ -42,6 +52,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     private var pending: [Int: CheckedContinuation<JSONBox, Error>] = [:]
     private var poller: Task<Void, Never>?
     private var reinject: Task<Void, Never>?
+    private var healthCheck: Task<Void, Never>?
     /// When this app first saw Steam running: the launch time where the OS doesn't report one.
     private var steamSeen: Date?
 
@@ -57,6 +68,9 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
             }
         }
     }
+
+    /// Before uninstalling: a poll must not put the marker back.
+    public func stop() { poller?.cancel() }
 
     /// Evaluates JS in SharedJSContext and returns its value (promises awaited).
     public func evaluate(_ js: String) async throws -> Any? {
@@ -80,6 +94,20 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     public func activateSteam() {
         NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first?.activate()
     }
+    #elseif os(Windows)
+    /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; the steam: link then starts it again.
+    public func restartSteam() async {
+        let steam = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe").withUnsafeFileSystemRepresentation { String(cString: $0!) }
+        await Task.detached { _ = runProcess(steam, ["-shutdown"]) }.value
+        for _ in 0..<60 where Self.steamProcess().running { try? await Task.sleep(for: .milliseconds(500)) }
+        guard !Self.steamProcess().running else { return }
+        await openSteam("main")
+    }
+
+    /// Steam's window, on the page of a steam://open/ link.
+    public func openSteam(_ page: String) async {
+        await Task.detached { _ = runProcess("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", "steam://open/\(page)"]) }.value
+    }
     #endif
 
     public nonisolated static func sharedJSContext(in targets: [CDPTarget]) -> CDPTarget? {
@@ -88,9 +116,11 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
 
     /// Steam reads the marker only at launch, so a Steam started before the marker (or one that never opens the port) needs a restart.
     /// A port that answers wins: the process check can miss Steam (a Flatpak's own process names, say), and must not block connecting.
-    public nonisolated static func decide(steamRunning: Bool, steamLaunched: Date?, markerCreated: Date?, portAnswered: Bool, now: Date) -> SteamState {
+    public nonisolated static func decide(steamRunning: Bool, steamLaunched: Date?, markerCreated: Date?, portAnswered: Bool, portTaken: Bool = false, now: Date) -> SteamState {
         if portAnswered { return .connecting }
         guard steamRunning else { return .steamNotRunning }
+        if portTaken { return .portTaken }
+        if markerCreated == nil { return .cannotSetUp }
         if let launched = steamLaunched, let created = markerCreated, launched < created { return .needsRestart }
         if let launched = steamLaunched, now.timeIntervalSince(launched) >= 20 { return .needsRestart }
         return .connecting
@@ -99,23 +129,37 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     // MARK: - Polling
 
     private var ticking = false
+    private var ticksSinceCheck = 0
+    private var lastMarkerError: String?
 
     private func tick() {
-        guard !ticking, state != .connected else { return }
+        guard !ticking else { return }
+        guard state != .connected else {
+            ticksSinceCheck += 1
+            if ticksSinceCheck >= Self.healthInterval { ticksSinceCheck = 0; checkHealth() }
+            return
+        }
         ticking = true
         Task {
             defer { ticking = false }
-            try? marker.ensure()
+            do { try marker.ensure() } catch where "\(error)" != lastMarkerError {
+                lastMarkerError = "\(error)"
+                onError?("Couldn't write Steam's debug switch: \(error)")
+            } catch {}
             let (running, launched) = Self.steamProcess()
             steamSeen = running ? steamSeen ?? Date() : nil
             let fetched = await Self.fetchTargets()
             let targets = try? fetched.get()
+            // Not Steam's list of pages, or for a minute one without Steam's own: another program has the port.
+            let taken = if case .failure(let error) = fetched { error is DecodingError } else {
+                targets.map { !$0.isEmpty && Self.sharedJSContext(in: $0) == nil } == true && (launched ?? steamSeen).map { Date().timeIntervalSince($0) > 60 } == true
+            }
             if running, case .failure(let error) = fetched, "\(error)" != lastPortError {
                 lastPortError = "\(error)"
                 onError?("Steam's port check failed: \(error)")
             }
             let next = Self.decide(steamRunning: running, steamLaunched: launched ?? steamSeen, markerCreated: marker.createdAt,
-                                   portAnswered: targets != nil, now: Date())
+                                   portAnswered: targets != nil && !taken, portTaken: taken, now: Date())
             state = next
             if next == .connecting, let target = targets.flatMap(Self.sharedJSContext(in:)),
                let ws = target.webSocketDebuggerUrl.flatMap(URL.init(string:)) {
@@ -208,17 +252,86 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         }
     }
 
-    private func inject() async throws {
-        // Steam still starting: the connection tries again. Checked once, so the script can't find the stores that the module search just missed.
-        guard let bundle = try await evaluate("window.webpackChunksteamui ? 'webpack' : window.appStore ? 'vite' : null") as? String else {
-            throw SteamError.evaluation("Steam is still starting")
+    /// Steam's bundle once its UI is up ("webpack" or "vite"), "starting" while its stores exist but aren't filled, else null.
+    /// Steam creates its globals well before it has started, seconds on a slow machine. A script that comes in between finds half of
+    /// them missing, and listing webpack's modules then runs them before Steam does, which can keep Steam from starting at all.
+    nonisolated static let readiness = """
+        (() => {
+          if (!window.appStore && !window.webpackChunksteamui) return null;
+          const started = window.App && (App.BFinishedInitBeforeLogin?.() ?? App.BFinishedInitStageOne?.() ?? true);
+          return started && window.appStore?.m_bIsInitialized && window.SteamUIStore && window.g_PopupManager && window.collectionStore
+            ? (window.webpackChunksteamui ? "webpack" : "vite") : "starting";
+        })()
+        """
+
+    /// Waits for Steam's UI. While Steam loads or reloads, evaluating fails or finds nothing: neither is an error yet.
+    private func waitUntilReady() async throws -> String {
+        var waited = 0.0, empty = 0.0
+        while true {
+            var answer: String?
+            do { answer = try await evaluate(Self.readiness) as? String } catch SteamError.evaluation {}
+            if let bundle = answer, bundle != "starting" { return bundle }
+            if answer != nil, waited >= Self.readyTimeout {
+                onError?("Steam's UI hasn't reported being ready for \(Int(waited)) s: starting anyway")
+                return try await evaluate("window.webpackChunksteamui ? 'webpack' : 'vite'") as? String ?? "vite"
+            }
+            // Nothing of Steam's at all for this long: connect afresh, the page may have been replaced.
+            if empty >= Self.readyTimeout { throw SteamError.timedOut }
+            try await Task.sleep(for: .milliseconds(500))
+            waited = answer == nil ? 0 : waited + 0.5
+            empty = answer == nil ? empty + 0.5 : 0
         }
-        if bundle == "vite" { await exposeModules() }
+    }
+
+    private func inject() async throws {
+        if try await waitUntilReady() == "vite" { await exposeModules() }
+        try Task.checkCancellation()  // exposeModules reports its failures and returns: a newer inject may have taken over
         _ = try await evaluate(script())
+        guard try await isInjected() else { throw SteamError.evaluation("the script didn't start") }
+    }
+
+    private func isInjected() async throws -> Bool {
+        try await evaluate("typeof window.__sra?.receive === 'function'") as? Bool == true
+    }
+
+    /// "Connected" has to mean the script is there: Steam can drop it without closing the connection or announcing a reload.
+    func checkHealth() {
+        guard reinject == nil, healthCheck == nil else { return }
+        healthCheck = Task {
+            do {
+                let there = try await isInjected()
+                guard !Task.isCancelled else { return }  // disconnected meanwhile; what's connected now is somebody else's
+                healthCheck = nil
+                if !there, reinject == nil, state == .connected {
+                    onError?("The script was gone from Steam: putting it back")
+                    injectAgain()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                onError?("Steam stopped answering: \(error)")
+                disconnect()
+            }
+        }
+    }
+
+    private func injectAgain() {
+        reinject?.cancel()
+        reinject = Task {
+            do { try await inject() } catch {
+                // A newer reload or a lost connection already took over.
+                guard !Task.isCancelled else { return }
+                onError?("re-inject failed: \(error)")
+                disconnect()
+            }
+            if !Task.isCancelled { reinject = nil }
+        }
     }
 
     private func disconnect() {
         reinject?.cancel()
+        reinject = nil
+        healthCheck?.cancel()
+        healthCheck = nil
         socket?.close()
         socket = nil
         for (_, c) in pending { c.resume(throwing: SteamError.notConnected) }
@@ -228,6 +341,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     }
 
     func call(_ method: String, _ params: [String: Any]) async throws -> [String: Any] {
+        try Task.checkCancellation()  // an inject that was replaced must not write to the connection after it
         guard let socket else { throw SteamError.notConnected }
         let id = nextId
         nextId += 1
@@ -274,19 +388,9 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
                 if let reply = await onBinding(payload) { _ = try? await self.evaluate(reply) }
             }
         } else if msg["method"] as? String == "Runtime.executionContextsCleared" {
-            // SharedJSContext reloaded (e.g. Steam's web helper restarted): re-inject once its globals are back,
-            // or reconnect from scratch so the next tick retries.
-            reinject?.cancel()
-            reinject = Task {
-                try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled else { return }
-                do { try await self.inject() } catch {
-                    // A newer reload or a lost connection already took over.
-                    guard !Task.isCancelled else { return }
-                    self.onError?("re-inject failed: \(error)")
-                    self.disconnect()
-                }
-            }
+            // SharedJSContext reloaded (e.g. Steam's web helper restarted): re-inject once its UI is back,
+            // or reconnect from scratch so the next tick retries. Before the first inject, `connect` is still waiting for the UI itself.
+            if state == .connected { injectAgain() }
         }
     }
 }

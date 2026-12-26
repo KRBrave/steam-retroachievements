@@ -53,46 +53,22 @@ public struct Installed: Sendable {
 
     public static func detect() -> Installed {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        var found: [Emulator: Launcher] = [:]
         #if os(macOS)
-        for e in Emulator.allCases {
-            if let exe = e.installedApp().flatMap({ Bundle(url: $0)?.executableURL?.path }) { found[e] = Launcher(exe: exe) }
-        }
+        let found = EmulatorFinder.detectMacOS(searchDirectories: [URL(fileURLWithPath: "/Applications"),
+                                                                   home.appendingPathComponent("Applications")])
         let cores = home.appendingPathComponent("Library/Application Support/RetroArch/cores")
         let configFolder = home.appendingPathComponent("Library/Application Support/RetroArch/config")
         let extraCores = [URL]()
         #else
         let env = ProcessInfo.processInfo.environment
         #if os(Windows)
-        // shortcut: only PATH and default install folders are searched; portable emulators elsewhere need to be on PATH
-        let pathDirs = (env["Path"] ?? env["PATH"] ?? "").split(separator: ";").map(String.init)
-        let libraries = steamLibraries(steamFolder: (env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)") + "\\Steam")
-        let extraDirs = { (e: Emulator) in windowsInstallDirs(for: e, env: env, steamLibraries: libraries) }
-        let file = { (dir: String, name: String) in dir + "\\" + name + ".exe" }
-        let appImages = [String]()
-        #else
-        let pathDirs = (env["PATH"] ?? "/usr/bin").split(separator: ":").map(String.init)
-        let extraDirs = { (_: Emulator) in [String]() }
-        let file = { (dir: String, name: String) in dir + "/" + name }
-        // shortcut: AppImages are only looked for in ~/Applications (where EmuDeck puts them) and on PATH under the binary name
-        let apps = home.path + "/Applications"
-        let appImages = ((try? FileManager.default.contentsOfDirectory(atPath: apps)) ?? []).sorted()
-            .map { apps + "/" + $0 }.filter { $0.lowercased().hasSuffix(".appimage") && FileManager.default.isExecutableFile(atPath: $0) }
-        #endif
-        for e in Emulator.allCases {
-            let exe = (extraDirs(e) + pathDirs).lazy.flatMap { dir in e.binaryNames.lazy.map { file(dir, $0) } }
-                .first { FileManager.default.isExecutableFile(atPath: $0) }
-            if let exe = exe ?? appImages.first(where: { EmulatorLaunch.match($0) == e }) {
-                found[e] = Launcher(exe: exe)
-            } else if let id = e.flatpakID, ["/var/lib/flatpak/app/\(id)", home.path + "/.local/share/flatpak/app/\(id)"].contains(where: FileManager.default.fileExists) {
-                found[e] = Launcher(exe: "/usr/bin/flatpak", args: "run \(id)")
-            }
-        }
-        #if os(Windows)
+        let libraries = steamLibraries(steamFolder: EmulatorFinder.windowsSteamFolder(env: env))
+        let found = EmulatorFinder.detectWindows(env: env, driveRoots: EmulatorFinder.windowsDriveRoots(), steamLibraries: libraries)
         let configFolder = URL(fileURLWithPath: found[.retroarch]?.exe ?? "C:\\RetroArch-Win64\\retroarch.exe").deletingLastPathComponent()
         let cores = configFolder.appendingPathComponent("cores")
         let extraCores = [URL]()
         #else
+        let found = EmulatorFinder.detectLinux(home: home, env: env)
         let flatpak = found[.retroarch]?.exe == "/usr/bin/flatpak"
         let configFolder = home.appendingPathComponent(flatpak ? ".var/app/org.libretro.RetroArch/config/retroarch" : ".config/retroarch")
         let cores = configFolder.appendingPathComponent("cores")
@@ -108,11 +84,13 @@ public struct Installed: Sendable {
         return Installed(emulators: found, coresDirectories: dirs)
     }
 
-    #if os(Windows)
     /// Steam's install folder plus any other library folders it lists, as paths with backslashes.
     static func steamLibraries(steamFolder: String) -> [String] {
         var libraries = [steamFolder]
-        guard let vdf = try? String(contentsOfFile: steamFolder + "\\steamapps\\libraryfolders.vdf", encoding: .utf8) else { return libraries }
+        let sep = steamFolder.contains("\\") ? "\\" : "/"
+        let base = steamFolder.hasSuffix("\\") || steamFolder.hasSuffix("/") ? String(steamFolder.dropLast()) : steamFolder
+        let vdfPath = [base, "steamapps", "libraryfolders.vdf"].joined(separator: sep)
+        guard let vdf = try? String(contentsOfFile: vdfPath, encoding: .utf8) else { return libraries }
         for line in vdf.split(whereSeparator: \.isNewline) {
             // `"path"		"D:\\SteamLibrary"`: the value has its backslashes doubled.
             let words = line.split(separator: "\"").filter { !$0.allSatisfy(\.isWhitespace) }
@@ -122,22 +100,22 @@ public struct Installed: Sendable {
     }
 
     /// Where Windows emulators usually live besides PATH: default installers, Steam's RetroArch, EmuDeck, Scoop, and unzipped-in-place builds.
-    static func windowsInstallDirs(for e: Emulator, env: [String: String], steamLibraries: [String]) -> [String] {
+    static func windowsInstallDirs(for e: Emulator, env: [String: String], steamLibraries: [String], pathSeparator sep: String = "\\") -> [String] {
         var names = [e.displayName]
         if e == .dolphin { names += ["Dolphin-x64", "Dolphin Emulator"] }
         if e == .pcsx2 { names.append("PCSX2-Qt") }  // EmuDeck's folder
         var dirs: [String] = []
         if e == .retroarch {
-            dirs.append("C:\\RetroArch-Win64")
-            dirs += steamLibraries.map { $0 + "\\steamapps\\common\\RetroArch" }
+            dirs.append("C:\(sep)RetroArch-Win64")
+            dirs += steamLibraries.map { $0 + "\(sep)steamapps\(sep)common\(sep)RetroArch" }
         }
-        let roots = [env["ProgramFiles"], env["ProgramFiles(x86)"], env["LOCALAPPDATA"].map { $0 + "\\Programs" },
-                     env["APPDATA"].map { $0 + "\\emudeck\\Emulators" }].compactMap { $0 }
-        dirs += roots.flatMap { root in names.map { root + "\\" + $0 } }
-        if let profile = env["USERPROFILE"] { dirs += names.map { profile + "\\scoop\\apps\\" + $0.lowercased() + "\\current" } }
+        let roots = [env["ProgramFiles"], env["ProgramFiles(x86)"], env["LOCALAPPDATA"].map { $0 + "\(sep)Programs" },
+                     env["APPDATA"].map { $0 + "\(sep)EmuDeck\(sep)Emulators" },
+                     env["APPDATA"].map { $0 + "\(sep)emudeck\(sep)Emulators" }].compactMap { $0 }
+        dirs += roots.flatMap { root in names.map { root + sep + $0 } }
+        if let profile = env["USERPROFILE"] { dirs += names.map { profile + "\(sep)scoop\(sep)apps\(sep)" + $0.lowercased() + "\(sep)current" } }
         return dirs
     }
-    #endif
 
     /// The first installed core RetroArch has for a console, as a full path.
     func core(for console: Console) -> String? {
@@ -176,25 +154,42 @@ public struct Scanner: Sendable {
         let consoleOverrides = Dictionary(consoleOverrides.map { (resolve($0.key), $0.value) }) { a, _ in a }
         return roms(in: folder).map { url in
             let url = url.resolvingSymlinksInPath()
-            let path = url.path, title = Titles.clean(url.lastPathComponent)
+            let path = url.path, title = Titles.display(Titles.clean(url.lastPathComponent))  // "Zelda, The" as "The Zelda"
             guard let consoleId = console(for: url, root: folder, overrides: consoleOverrides) else {
                 return ScanItem(romPath: path, title: title, consoleId: nil, emulator: nil, coreFile: nil, status: .chooseConsole)
             }
-            let prefs = emulatorOverrides[consoleId].map { [$0] } ?? EmulatorPreference.order(for: consoleId)
-            let console = Consoles.byID(consoleId)
-            for e in prefs where installed.emulators[e] != nil {
-                if e == .retroarch {
-                    guard let console, let core = installed.core(for: console) else { continue }
-                    return item(path, title, consoleId, e, core, existingRomPaths)
-                }
-                return item(path, title, consoleId, e, nil, existingRomPaths)
+            let pick = pickEmulator(consoleId: consoleId, override: emulatorOverrides[consoleId])
+            guard let emulator = pick.emulator else {
+                return ScanItem(romPath: path, title: title, consoleId: consoleId, emulator: nil, coreFile: nil, status: .noEmulator(pick.hint ?? ""))
             }
-            // Anything installed here is RetroArch without the core: another emulator would have been picked above.
-            let missing = prefs.filter { installed.emulators[$0] == nil }
-            let install = missing.map(\.displayName).joined(separator: " or ")
-            let getCore = "In RetroArch, open Online Updater → Core Downloader and get \(console?.cores.first ?? "a core for this console")"
-            let hint = missing.count == prefs.count ? "Install \(install)." : missing.isEmpty ? "\(getCore)." : "\(getCore), or install \(install)."
-            return ScanItem(romPath: path, title: title, consoleId: consoleId, emulator: nil, coreFile: nil, status: .noEmulator(hint))
+            return item(path, title, consoleId, emulator, pick.coreFile, existingRomPaths)
+        }
+    }
+
+    /// Picks the emulator (and RetroArch core) for a console, or returns the hint explaining what to install.
+    public func pickEmulator(consoleId: Int, override: Emulator? = nil) -> (emulator: Emulator?, coreFile: String?, hint: String?) {
+        let prefs = override.map { [$0] } ?? EmulatorPreference.order(for: consoleId)
+        let console = Consoles.byID(consoleId)
+        for e in prefs where installed.emulators[e] != nil {
+            if e == .retroarch {
+                guard let console, let core = installed.core(for: console) else { continue }
+                return (e, core, nil)
+            }
+            return (e, nil, nil)
+        }
+        // Anything installed here is RetroArch without the core: another emulator would have been picked above.
+        let missing = prefs.filter { installed.emulators[$0] == nil }
+        let install = missing.map(\.displayName).joined(separator: " or ")
+        let getCore = "In RetroArch, open Online Updater → Core Downloader and get \(console?.cores.first ?? "a core for this console")"
+        let hint = missing.count == prefs.count ? "Install \(install)." : missing.isEmpty ? "\(getCore)." : "\(getCore), or install \(install)."
+        return (nil, nil, hint)
+    }
+
+    /// ROM files under `folder` with the console their folder name implies (nil if none), without reading or hashing any file.
+    public func files(in folder: URL) -> [(romPath: String, folderConsoleId: Int?)] {
+        let folder = folder.resolvingSymlinksInPath()
+        return roms(in: folder).map { raw in
+            (raw.resolvingSymlinksInPath().path, folderConsole(for: raw, root: folder))
         }
     }
 
@@ -268,19 +263,24 @@ public struct Scanner: Sendable {
                  status: existing.contains(path) ? .alreadyInSteam : .ready)
     }
 
-    private func console(for url: URL, root: URL, overrides: [String: Int]) -> Int? {
+    private func folderConsole(for url: URL, root: URL) -> Int? {
         var dir = url.deletingLastPathComponent()
         while dir.path.count >= root.path.count {
             if let c = Consoles.forFolder(dir.lastPathComponent) { return c.id }
             if dir.path == root.path { break }
             dir = dir.deletingLastPathComponent()
         }
+        return nil
+    }
+
+    private func console(for url: URL, root: URL, overrides: [String: Int]) -> Int? {
+        if let c = folderConsole(for: url, root: root) { return c }
         if let c = overrides[url.deletingLastPathComponent().path] { return c }
         let fps = Set(hasher.allFingerprints(romPath: url.path).map(\.consoleId))
         return fps.count == 1 ? fps.first : nil
     }
 
-    /// ROM files under `folder`. A folder with an .m3u lists only playlists; one with .cue/.gdi skips its track files.
+    /// ROM files under `folder`. `.m3u` hides only listed files (and their `.cue`/`.gdi` tracks); `.cue`/`.gdi` hide only named tracks.
     private func roms(in folder: URL) -> [URL] {
         // Avoid per-file URL metadata queries, which can crash in Foundation.dll on
         // Windows while enumerating PS2 CHDs. Walk names and distinguish directories
@@ -304,16 +304,120 @@ public struct Scanner: Sendable {
                 }
             }
         }
-        let byFolder = Dictionary(grouping: files) { $0.deletingLastPathComponent().path }
-        return byFolder.values.flatMap { group -> [URL] in
-            let exts = Set(group.map { $0.pathExtension.lowercased() })
-            if exts.contains("m3u") { return group.filter { $0.pathExtension.lowercased() == "m3u" } }
-            // shortcut: skips every .bin beside a .cue instead of parsing the cue; upgrade if mixed folders show up
-            let trackFiles: Set<String> = exts.contains("cue") || exts.contains("gdi") ? ["bin", "raw", "img"] : []
-            return group.filter { u in
-                let e = u.pathExtension.lowercased()
-                return !e.isEmpty && !Self.skipped.contains(e) && !trackFiles.contains(e)
+        let exactPaths = Set(files.map { $0.standardizedFileURL.path })
+        var lowerLookup: [String: String] = [:]
+        for u in files { lowerLookup[u.standardizedFileURL.path.lowercased()] = u.standardizedFileURL.path }
+
+        var hiddenPaths = Set<String>()
+        var fallbackM3UFolders = Set<String>()
+        var fallbackSheetFolders = Set<String>()
+
+        func markHidden(_ ref: String, relativeTo sheetURL: URL) {
+            let clean = ref.replacingOccurrences(of: "\\", with: "/")
+            let resolved = sheetURL.deletingLastPathComponent().appendingPathComponent(clean).standardizedFileURL.path
+            if exactPaths.contains(resolved) {
+                hiddenPaths.insert(resolved)
+            } else if let hit = lowerLookup[resolved.lowercased()] {
+                hiddenPaths.insert(hit)
             }
+        }
+
+        // Read only small playlist/sheet text files, never ROMs.
+        for file in files {
+            let ext = file.pathExtension.lowercased()
+            let folderKey = file.deletingLastPathComponent().standardizedFileURL.path
+            if ext == "m3u" {
+                if let text = Self.readSmallText(file) {
+                    for entry in Self.parseM3U(text) { markHidden(entry, relativeTo: file) }
+                } else {
+                    fallbackM3UFolders.insert(folderKey)
+                }
+            } else if ext == "cue" {
+                if let text = Self.readSmallText(file), let refs = Self.parseCue(text) {
+                    for ref in refs { markHidden(ref, relativeTo: file) }
+                } else {
+                    fallbackSheetFolders.insert(folderKey)
+                }
+            } else if ext == "gdi" {
+                if let text = Self.readSmallText(file), let refs = Self.parseGDI(text) {
+                    for ref in refs { markHidden(ref, relativeTo: file) }
+                } else {
+                    fallbackSheetFolders.insert(folderKey)
+                }
+            }
+        }
+
+        let fallbackTrackExts: Set<String> = ["bin", "raw", "img"]
+        return files.filter { u in
+            let ext = u.pathExtension.lowercased()
+            guard !ext.isEmpty, !Self.skipped.contains(ext) else { return false }
+            let stdPath = u.standardizedFileURL.path
+            let folderKey = u.deletingLastPathComponent().standardizedFileURL.path
+            if fallbackM3UFolders.contains(folderKey) && ext != "m3u" { return false }
+            if fallbackSheetFolders.contains(folderKey) && fallbackTrackExts.contains(ext) { return false }
+            return !hiddenPaths.contains(stdPath)
         }.sorted { $0.path < $1.path }
+    }
+
+    /// Reads small text manifests (`.m3u`, `.cue`, `.gdi`); returns nil if unreadable or binary (e.g. contains NUL bytes).
+    private static func readSmallText(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 256 * 1024) else { return nil }
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf16)
+        }
+        if data.contains(0) { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func parseM3U(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isNewline).compactMap { raw in
+            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { return nil }
+            // RetroArch allows `disc1.chd|Disc 1` labels.
+            if let bar = line.firstIndex(of: "|") { line = String(line[..<bar]).trimmingCharacters(in: .whitespaces) }
+            if line.count > 1, (line.hasPrefix("\"") && line.hasSuffix("\"")) || (line.hasPrefix("'") && line.hasSuffix("'")) {
+                line = String(line.dropFirst().dropLast())
+            }
+            return line.isEmpty ? nil : line
+        }
+    }
+
+    /// Extracts referenced filenames from `FILE "..." ...` lines; returns nil when the sheet has no valid `FILE` directives.
+    private static func parseCue(_ text: String) -> [String]? {
+        var refs: [String] = []
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.count > 5, line.prefix(4).lowercased() == "file", line[line.index(line.startIndex, offsetBy: 4)].isWhitespace else { continue }
+            let rest = line.dropFirst(4).trimmingCharacters(in: .whitespaces)
+            if let quote = rest.first, quote == "\"" || quote == "'" {
+                let inner = rest.dropFirst()
+                if let end = inner.firstIndex(of: quote) {
+                    let name = String(inner[..<end])
+                    if !name.isEmpty { refs.append(name) }
+                }
+            } else if let name = rest.split(whereSeparator: \.isWhitespace).first, !name.isEmpty {
+                refs.append(String(name))
+            }
+        }
+        return refs.isEmpty ? nil : refs
+    }
+
+    /// Extracts track filenames from `.gdi` track rows (`<n> <lba> <type> <sector> <file> <offset>`); returns nil when none parse.
+    private static func parseGDI(_ text: String) -> [String]? {
+        var refs: [String] = []
+        for raw in text.split(whereSeparator: \.isNewline) {
+            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            let words = EmulatorLaunch.tokenize(line, backslashEscapes: false)
+            guard words.count >= 5, Int(words[0]) != nil, Int(words[1]) != nil, Int(words[2]) != nil, Int(words[3]) != nil else { continue }
+            if words.count == 6 || (words.count == 5 && Int(words[4]) == nil) {
+                refs.append(words[4])
+            } else if words.count > 6, Int(words.last!) != nil {
+                refs.append(words[4..<(words.count - 1)].joined(separator: " "))
+            }
+        }
+        return refs.isEmpty ? nil : refs
     }
 }

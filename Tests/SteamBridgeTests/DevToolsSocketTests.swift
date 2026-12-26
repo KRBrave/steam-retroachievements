@@ -103,7 +103,7 @@ struct DevToolsSocketTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let steam = SteamConnection(marker: DebugMarker(directory: dir), script: { "1" }, onBinding: { _ in nil })
+        let steam = SteamConnection(marker: DebugMarker(directories: [dir]), script: { "window.__sra ??= { receive() {}, stub: true }" }, onBinding: { _ in nil })
         var errors: [String] = []
         steam.onError = { errors.append($0) }
         steam.start()
@@ -115,6 +115,18 @@ struct DevToolsSocketTests {
               .every((test) => window.__sra_modules.some((m) => Object.values(m).some((v) => { try { return !!test(v); } catch (_) { return false; } })))
             """)
         #expect(found as? Bool == true)
+
+        // Steam can lose the script while the connection stays up: the next check puts it back.
+        guard try await steam.evaluate("window.__sra.stub === true") as? Bool == true else { return }  // the app itself is running
+        _ = try await steam.evaluate("delete window.__sra")
+        steam.checkHealth()
+        var back = false
+        for _ in 0..<100 where !back {
+            try await Task.sleep(for: .milliseconds(100))
+            back = try await steam.evaluate("window.__sra?.stub === true") as? Bool == true
+        }
+        #expect(back && steam.state == .connected)
+        _ = try await steam.evaluate("delete window.__sra")
     }
 }
 

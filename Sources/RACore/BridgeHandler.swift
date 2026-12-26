@@ -43,6 +43,8 @@ public struct BridgeActions: Sendable {
     public var steamState: @Sendable () async -> String
     /// A folder the user picked in the system's dialog, nil if they cancelled or there is none.
     public var chooseFolder: @Sendable () async -> String?
+    /// A file the user picked in the system's dialog, nil if they cancelled or there is none.
+    public var chooseFile: @Sendable () async -> String?
 
     public init(openURL: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping @Sendable (String, String) -> Void = { _, _ in },
                 account: @escaping @Sendable () async -> (username: String?, openAtLogin: Bool) = { (nil, false) },
@@ -52,11 +54,12 @@ public struct BridgeActions: Sendable {
                 uninstall: @escaping @Sendable () async -> Void = {},
                 updateVersion: @escaping @Sendable () async -> String? = { nil }, installUpdate: @escaping @Sendable () async -> String? = { nil },
                 openLog: @escaping @Sendable () async -> Void = {}, credentials: @escaping @Sendable () async -> RACredentials? = { nil },
-                steamState: @escaping @Sendable () async -> String = { "" }, chooseFolder: @escaping @Sendable () async -> String? = { nil }) {
+                steamState: @escaping @Sendable () async -> String = { "" }, chooseFolder: @escaping @Sendable () async -> String? = { nil },
+                chooseFile: @escaping @Sendable () async -> String? = { nil }) {
         self.openURL = openURL; self.log = log; self.account = account; self.signIn = signIn; self.signOut = signOut
         self.setOpenAtLogin = setOpenAtLogin; self.keepDebugPort = keepDebugPort; self.setKeepDebugPort = setKeepDebugPort; self.uninstall = uninstall; self.updateVersion = updateVersion; self.installUpdate = installUpdate
         self.openLog = openLog; self.credentials = credentials; self.steamState = steamState
-        self.chooseFolder = chooseFolder
+        self.chooseFolder = chooseFolder; self.chooseFile = chooseFile
     }
 }
 
@@ -92,9 +95,30 @@ public final class BridgeHandler: BridgeHandling {
     struct SignInParams: Decodable { var username, apiKey: String }
     struct SignInResult: Encodable { var error: String? }
     struct ToggleParams: Decodable { var on: Bool }
-    struct EmulatorStatus: Encodable { var name: String; var installed: Bool }
+    struct EmulatorStatus: Encodable {
+        var id, name: String
+        var installed, chosen: Bool
+        var path: String?
+        enum CodingKeys: String, CodingKey { case id, name, installed, path, chosen }
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id); try c.encode(name, forKey: .name)
+            try c.encode(installed, forKey: .installed); try c.encode(path, forKey: .path); try c.encode(chosen, forKey: .chosen)
+        }
+    }
+    struct SettingsParams: Decodable { var shortcuts: [ShortcutLine]? }
     struct SettingsResult: Encodable { var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String? }
-    struct ShortcutLine: Decodable { var exe, launchOptions: String }
+    struct LocateEmulatorParams: Decodable { var emulator: Emulator; var path: String? }
+    struct LocateEmulatorResult: Encodable {
+        var path, error: String?
+        enum CodingKeys: String, CodingKey { case path, error }
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(path, forKey: .path); try c.encode(error, forKey: .error)
+        }
+    }
+    struct ForgetEmulatorParams: Decodable { var emulator: Emulator }
+    struct ShortcutLine: Decodable { var exe, launchOptions: String; var appid: UInt32?; var name: String? }
     /// Override keys are a folder path and a console id (as text: JSON object keys).
     struct ScanParams: Decodable { var folders: [String]?; var folder: String?; var shortcuts: [ShortcutLine]; var consoleOverrides: [String: Int]; var emulatorOverrides: [String: Emulator] }
     struct Choice: Encodable { var id, name: String }
@@ -103,6 +127,8 @@ public final class BridgeHandler: BridgeHandling {
         var consoleId: Int?, consoleName: String?, emulator: String?
         var emulatorChoices: [Choice]
         var shortcut: ShortcutSpec?
+        /// The Steam game this ROM already is.
+        var appid: UInt32?
     }
     struct FolderRow: Encodable { var path: String; var missing: Bool }
     struct ScanResult: Encodable { var folders: [FolderRow]; var items: [ScanRow] }
@@ -115,17 +141,41 @@ public final class BridgeHandler: BridgeHandling {
     /// `since`: when the game started, a Unix time.
     struct UnlocksParams: Decodable { var since: Double }
     struct Unlock: Encodable { var id: Int; var title, description, image: String; var date: Int }
-    struct ArtworkParams: Decodable { var title: String; var appid: UInt32 }
-    struct ArtworkResult: Encodable { var images: [ArtworkImage]; var iconPath: String? }
+    struct ArtworkMatchParams: Decodable { var title: String; var gameId: Int? }
+    /// `icon`: the same image as the file, base64: Steam only reads the file when it starts.
+    struct ArtworkResult: Encodable { var images: [ArtworkImage]; var iconPath, icon: String? }
     struct ArtworkSearchParams: Decodable { var query: String }
     struct ArtworkOptionsParams: Decodable { var gameId: Int; var kind: String }
     struct ApplyArtworkParams: Decodable { var appid: UInt32; var kind, url: String }
-    struct ApplyArtworkResult: Encodable { var image: ArtworkImage?; var iconPath: String? }
-    struct AutoArtworkParams: Decodable { var appid: UInt32; var title: String?; var gameId: Int? }
+    struct AutoArtworkParams: Decodable { var appid: UInt32; var title: String?; var gameId: Int?; var kinds: Set<String>? }
+    struct ArtworkFileParams: Decodable { var kind: String }
+    /// All nil when the user cancelled.
+    struct ArtworkFileResult: Encodable { var name, ext, data, error: String? }
+    struct ArtworkIconParams: Decodable { var appid: UInt32; var data: Data }
     struct DiagnosticsParams: Decodable { var steamBuild: Int? }
     struct LeaderboardsParams: Decodable { var gameIds: [Int]; var fresh: Bool? }
     struct EntriesParams: Decodable { var id: Int; var offset: Int; var count: Int }
     struct BestsParams: Decodable { var gameIds: [Int]; var since: Double }
+    struct LibraryGame: Encodable, Equatable, Sendable {
+        var gameId, consoleId: Int
+        var title, consoleName, iconURL: String
+        var boxArtURL: String?
+        var lastPlayed, unlocked, total, minutes: Int
+    }
+    struct RomCandidatesParams: Decodable { var gameId, consoleId: Int; var title: String; var shortcuts: [ShortcutLine] }
+    struct RomCandidate: Encodable, Equatable, Sendable { var path, name, folder: String; var likely, inSteam: Bool }
+    struct RomCandidatesResult: Encodable { var consoleName: String; var folders: [FolderRow]; var items: [RomCandidate] }
+    struct CheckRomParams: Decodable { var gameId, consoleId: Int; var title, path: String; var emulator: Emulator?; var shortcuts: [ShortcutInfo] }
+    struct CheckRomResult: Encodable {
+        var status: String
+        var message, emulator: String?
+        var emulatorChoices: [Choice]
+        var problem: String?
+        var shortcut: ShortcutSpec?
+        /// The shortcut that already starts this ROM.
+        var existing: ShortcutInfo?
+    }
+    struct ArtworkURLsParams: Decodable { var gameId: Int; var title: String }
 
     public func handle(method: String, params: Data) async throws -> Data {
         let d = JSONDecoder()
@@ -154,10 +204,22 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(Consoles.all.map { ConsoleResult(id: $0.id, name: $0.name) })
         case "settings":
             let (username, openAtLogin) = await actions.account()
-            let found = installed().emulators
+            let shortcuts = (try? d.decode(SettingsParams.self, from: params))?.shortcuts ?? []
+            let (found, chosen) = resolvedInstalled(shortcuts: shortcuts)
             return try encode(SettingsResult(username: username, openAtLogin: openAtLogin, keepDebugPort: await actions.keepDebugPort(),
-                                             emulators: Emulator.allCases.map { EmulatorStatus(name: $0.displayName, installed: found[$0] != nil) },
+                                             emulators: Emulator.allCases.map { e in
+                                                 let launcher = found.emulators[e]
+                                                 let path = launcher.map { $0.args.isEmpty ? $0.exe : "\($0.exe) \($0.args)" }
+                                                 return EmulatorStatus(id: e.rawValue, name: e.displayName, installed: launcher != nil, chosen: chosen.contains(e), path: path)
+                                             },
                                              updateVersion: await actions.updateVersion()))
+        case "locateEmulator":
+            let p = try d.decode(LocateEmulatorParams.self, from: params)
+            return try encode(await locateEmulator(p))
+        case "forgetEmulator":
+            let p = try d.decode(ForgetEmulatorParams.self, from: params)
+            forgetEmulator(p.emulator)
+            return Data("null".utf8)
         case "signIn":
             let p = try d.decode(SignInParams.self, from: params)
             return try encode(SignInResult(error: await actions.signIn(p.username, p.apiKey)))
@@ -177,6 +239,23 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(scan(try d.decode(ScanParams.self, from: params)))
         case "chooseFolder":
             return try encode(PathResult(path: await actions.chooseFolder()))
+        case "chooseRomFile":
+            return try encode(PathResult(path: await actions.chooseFile()))
+        case "library":
+            let p = try d.decode(PlaytimeParams.self, from: params)
+            guard let s = await services() else { return try encode([LibraryGame]()) }
+            return try encode(try await Library.load(shortcuts: p.shortcuts, services: s))
+        case "romCandidates":
+            let p = try d.decode(RomCandidatesParams.self, from: params)
+            return try encode(romCandidates(p))
+        case "checkRom":
+            let p = try d.decode(CheckRomParams.self, from: params)
+            guard let s = await services() else { throw BridgeError.signedOut }
+            let shortcuts = p.shortcuts.map { ShortcutLine(exe: $0.exe, launchOptions: $0.launchOptions) }
+            return try encode(try await Library.checkRom(p, services: s, installed: resolvedInstalled(shortcuts: shortcuts).installed, hasher: hasher))
+        case "artworkURLs":
+            let p = try d.decode(ArtworkURLsParams.self, from: params)
+            return try encode(try await artworkURLs(p))
         case "addRomFolder":
             return try encode(SignInResult(error: addRomFolder(try d.decode(PathParams.self, from: params).path)))
         case "removeRomFolder":
@@ -196,10 +275,6 @@ public final class BridgeHandler: BridgeHandling {
                 Unlock(id: $0.achievementId, title: $0.title, description: $0.description,
                        image: "\(PanelBuilder.media)/Badge/\($0.badgeName).png", date: Int($0.date.timeIntervalSince1970))
             })
-        case "artwork":
-            let p = try d.decode(ArtworkParams.self, from: params)
-            let art = try await artwork.art(title: p.title)
-            return try encode(ArtworkResult(images: art.images, iconPath: art.icon.flatMap { saveIcon($0, appid: p.appid) }))
         case "leaderboards":
             let p = try d.decode(LeaderboardsParams.self, from: params)
             guard let s = await services() else { return try encode([LeaderboardSet]()) }
@@ -218,6 +293,15 @@ public final class BridgeHandler: BridgeHandling {
             guard let s = await services() else { return try encode([LeaderboardBest]()) }
             // A minute before `since` allows for clock drift, as with unlocks.
             return try encode(try await s.leaderboardBests(gameIds: Array(p.gameIds.prefix(20)), since: Date(timeIntervalSince1970: p.since - 60)))
+        case "artworkMatch":
+            let p = try d.decode(ArtworkMatchParams.self, from: params)
+            return try encode(try await artworkMatch(p))
+        case "chooseArtworkFile":
+            return try encode(await chooseArtworkFile(kind: try d.decode(ArtworkFileParams.self, from: params).kind))
+        case "saveArtworkIcon":
+            let p = try d.decode(ArtworkIconParams.self, from: params)
+            guard SteamGridDB.imageType(p.data) == "png", p.data.count <= SteamGridDB.maxImageBytes else { throw RAError.decoding }
+            return try encode(result([], icon: p.data, appid: p.appid))
         case "artworkSearch":
             return try encode(try await artwork.search(try d.decode(ArtworkSearchParams.self, from: params).query))
         case "artworkOptions":
@@ -226,12 +310,13 @@ public final class BridgeHandler: BridgeHandling {
         case "applyArtwork":
             let p = try d.decode(ApplyArtworkParams.self, from: params)
             let r = try await artwork.fetch(kind: p.kind, url: p.url)
-            return try encode(ApplyArtworkResult(image: r.image, iconPath: r.icon.flatMap { saveIcon($0, appid: p.appid) }))
+            return try encode(result(r.image.map { [$0] } ?? [], icon: r.icon, appid: p.appid))
         case "autoArtwork":
             let p = try d.decode(AutoArtworkParams.self, from: params)
             let art: (images: [ArtworkImage], icon: Data?)
-            if let id = p.gameId { art = try await artwork.art(gameId: id) } else if let title = p.title { art = try await artwork.art(title: title) } else { art = ([], nil) }
-            return try encode(ArtworkResult(images: art.images, iconPath: art.icon.flatMap { saveIcon($0, appid: p.appid) }))
+            if let id = p.gameId { art = try await artwork.art(gameId: id, kinds: p.kinds) }
+            else if let title = p.title { art = try await artwork.art(title: title, kinds: p.kinds) } else { art = ([], nil) }
+            return try encode(result(art.images, icon: art.icon, appid: p.appid))
         case "openLog":
             await actions.openLog()
             return Data("null".utf8)
@@ -247,11 +332,11 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
 
-    enum BridgeError: Error { case unknownMethod(String), urlNotAllowed }
+    enum BridgeError: Error { case unknownMethod(String), urlNotAllowed, signedOut }
 
     /// The whole text is scrubbed here, so the page never holds the raw log.
     private func diagnostics(steamBuild: Int?) async -> String {
-        let credentials = await actions.credentials(), found = installed().emulators
+        let credentials = await actions.credentials(), found = resolvedInstalled().installed.emulators
         let emulators = Emulator.allCases.filter { found[$0] != nil }.map(\.displayName)
         let report = """
         Steam RetroAchievements \(UpdateChecker.currentVersion)
@@ -265,6 +350,33 @@ public final class BridgeHandler: BridgeHandling {
         \(Diagnostics.lastLines(of: logFile) ?? "No log file")
         """
         return Diagnostics.scrub(report, home: home, secrets: [credentials?.username, credentials?.apiKey, artwork.key].compactMap { $0 })
+    }
+
+    private func result(_ images: [ArtworkImage], icon: Data?, appid: UInt32) -> ArtworkResult {
+        ArtworkResult(images: images, iconPath: icon.flatMap { saveIcon($0, appid: appid) }, icon: icon?.base64EncodedString())
+    }
+
+    private var cache: DiskCache? { folderFile.map { DiskCache(directory: $0.deletingLastPathComponent().appendingPathComponent("cache")) } }
+
+    /// Remembered per title once found: a list of games asks for the same ones every time it opens.
+    private func artworkMatch(_ p: ArtworkMatchParams) async throws -> ArtworkMatch {
+        let key = "art-" + (p.gameId.map { "game-\($0)" } ?? String(Titles.key(SteamGridDB.clean(p.title)).prefix(100)))
+        if let hit = cache?.get(key, as: ArtworkMatch.self), Date().timeIntervalSince(hit.savedAt) < Library.artworkMaxAge { return hit.value }
+        let match = try await artwork.match(title: p.title, gameId: p.gameId)
+        if !match.images.isEmpty { cache?.put(key, match) }
+        return match
+    }
+
+    private func chooseArtworkFile(kind: String) async -> ArtworkFileResult {
+        guard let path = await actions.chooseFile() else { return ArtworkFileResult() }
+        let name = (path as NSString).lastPathComponent
+        let size = ((try? FileManager.default.attributesOfItem(atPath: Self.resolvePath(path)))?[.size] as? NSNumber)?.intValue ?? 0
+        guard size <= SteamGridDB.maxImageBytes else { return ArtworkFileResult(error: "\(name) is larger than 20 MB.") }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let ext = SteamGridDB.imageType(data) else {
+            return ArtworkFileResult(error: "\(name) isn't a PNG or JPEG image.")
+        }
+        guard kind != "icon" || ext == "png" else { return ArtworkFileResult(error: "Icons have to be PNG images.") }
+        return ArtworkFileResult(name: name, ext: ext, data: data.base64EncodedString())
     }
 
     /// Steam reads a shortcut's icon from a file, so it has to stay on disk.
@@ -281,6 +393,17 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     private static func folderPath(_ path: String) -> String { URL(fileURLWithPath: (path as NSString).expandingTildeInPath).path }
+    private static func resolvePath(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+
+    private func romFolders(_ override: [String]? = nil) -> [FolderRow] {
+        let saved = savedFolders()
+        let paths = (override ?? (saved.isEmpty ? [Scanner.defaultFolder().path] : saved)).map(Self.folderPath)
+        return paths.map { FolderRow(path: $0, missing: !Self.isFolder($0)) }
+    }
+
+    private func existingRomPaths(_ shortcuts: [ShortcutLine]) -> Set<String> {
+        Set(shortcuts.compactMap { EmulatorLaunch.parse(exe: $0.exe, launchOptions: $0.launchOptions)?.romPath })
+    }
 
     /// Folders that are gone (an SD card taken out) stay in the list so they work again when it's back.
     private func savedFolders() -> [String] {
@@ -306,32 +429,134 @@ public final class BridgeHandler: BridgeHandling {
         return nil
     }
 
+    private var emulatorsFile: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("emulators.json") }
+
+    private func savedEmulators() -> [Emulator: String] {
+        guard let data = emulatorsFile.flatMap({ try? Data(contentsOf: $0) }),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        var out: [Emulator: String] = [:]
+        for (k, v) in raw { if let e = Emulator(rawValue: k) { out[e] = v } }
+        return out
+    }
+
+    private func saveEmulators(_ map: [Emulator: String]) {
+        guard let emulatorsFile else { return }
+        let raw = Dictionary(uniqueKeysWithValues: map.map { ($0.key.rawValue, $0.value) })
+        try? FileManager.default.createDirectory(at: emulatorsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Self.encoder.encode(raw).write(to: emulatorsFile, options: .atomic)
+    }
+
+    /// Applies chosen overrides (if still on disk) over detected emulators over launchers learned from Steam shortcuts.
+    private func resolvedInstalled(shortcuts: [ShortcutLine] = []) -> (installed: Installed, chosen: Set<Emulator>) {
+        var inst = installed()
+        if !shortcuts.isEmpty {
+            inst = EmulatorFinder.learn(from: shortcuts.map { ($0.exe, $0.launchOptions) }, into: inst)
+        }
+        var chosen = Set<Emulator>()
+        let fm = FileManager.default
+        for (e, path) in savedEmulators() {
+            var exe = path
+            if path.lowercased().hasSuffix(".app") {
+                guard let resolved = EmulatorFinder.bundleExecutable(at: URL(fileURLWithPath: path)) else { continue }
+                exe = resolved
+            }
+            guard fm.fileExists(atPath: exe) else { continue }
+            inst.emulators[e] = Launcher(exe: exe)
+            chosen.insert(e)
+            if e == .retroarch {
+                let folder = URL(fileURLWithPath: exe).deletingLastPathComponent()
+                let configured = (try? String(contentsOf: folder.appendingPathComponent("retroarch.cfg"), encoding: .utf8))
+                    .flatMap { Installed.libretroDirectory(config: $0, configFolder: folder, home: URL(fileURLWithPath: home)) }
+                let extra = [configured, folder.appendingPathComponent("cores")].compactMap { $0 }
+                    .filter { dir in Self.isFolder(dir.path) && !inst.coresDirectories.contains { $0.path == dir.path } }
+                if !extra.isEmpty { inst.coresDirectories = extra + inst.coresDirectories }
+            }
+        }
+        return (inst, chosen)
+    }
+
+    private func locateEmulator(_ p: LocateEmulatorParams) async -> LocateEmulatorResult {
+        let raw: String
+        if let typed = p.path {
+            raw = typed
+        } else if let picked = await actions.chooseFile() {
+            raw = picked
+        } else {
+            return LocateEmulatorResult(path: nil, error: nil)
+        }
+        let resolved = EmulatorFinder.resolveLocated(raw, for: p.emulator)
+        if let path = resolved.path {
+            var saved = savedEmulators()
+            saved[p.emulator] = path
+            saveEmulators(saved)
+        }
+        return LocateEmulatorResult(path: resolved.path, error: resolved.error)
+    }
+
+    private func forgetEmulator(_ emulator: Emulator) {
+        var saved = savedEmulators()
+        saved.removeValue(forKey: emulator)
+        saveEmulators(saved)
+    }
+
     private func scan(_ p: ScanParams) -> ScanResult {
-        let installed = installed()
+        let installed = resolvedInstalled(shortcuts: p.shortcuts).installed
         // Typed folders are a one-off; with nothing saved, the default folder is scanned.
-        let saved = savedFolders()
-        let paths = (p.folders ?? p.folder.map { [$0] } ?? (saved.isEmpty ? [Scanner.defaultFolder().path] : saved)).map(Self.folderPath)
-        let folders = paths.map { FolderRow(path: $0, missing: !Self.isFolder($0)) }
-        let existing = Set(p.shortcuts.compactMap { EmulatorLaunch.parse(exe: $0.exe, launchOptions: $0.launchOptions)?.romPath })
+        let folders = romFolders(p.folders ?? p.folder.map { [$0] })
+        let existing = existingRomPaths(p.shortcuts)
         let emulatorOverrides = Dictionary(p.emulatorOverrides.compactMap { k, v in Int(k).map { ($0, v) } }) { a, _ in a }
         let scanner = Scanner(installed: installed, hasher: hasher)
         var seen = Set<String>()
         let items = folders.filter { !$0.missing }.flatMap {
             scanner.scan(folder: URL(fileURLWithPath: $0.path), existingRomPaths: existing, consoleOverrides: p.consoleOverrides, emulatorOverrides: emulatorOverrides)
         }.filter { seen.insert($0.romPath).inserted }
-        return ScanResult(folders: folders, items: items.map { item in
-            let (status, text): (String, String) = switch item.status {
+        // The Steam game each ROM already is. One of these doesn't need a console or an emulator any more.
+        let inSteam = Dictionary(p.shortcuts.compactMap { line in
+            EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions)?.romPath.map { (MatchStore.key(Self.resolvePath($0)), line) }
+        }) { a, _ in a }
+        let rows = items.map { item in
+            let line = inSteam[MatchStore.key(item.romPath)]
+            let (status, text): (String, String) = switch line == nil ? item.status : .alreadyInSteam {
             case .ready: ("ready", "Ready")
             case .alreadyInSteam: ("alreadyInSteam", "Already in Steam")
             case .noEmulator(let hint): ("noEmulator", hint)
             case .chooseConsole: ("chooseConsole", "Choose a console")
             }
             let choices = item.consoleId.map(EmulatorPreference.order(for:)) ?? []
-            return ScanRow(id: item.romPath, title: item.title, folder: (item.romPath as NSString).deletingLastPathComponent, status: status, statusText: text,
+            return ScanRow(id: item.romPath, title: line?.name ?? item.title, folder: (item.romPath as NSString).deletingLastPathComponent, status: status, statusText: text,
                            consoleId: item.consoleId, consoleName: item.consoleId.flatMap(Consoles.byID)?.name, emulator: item.emulator?.rawValue,
                            emulatorChoices: choices.filter { installed.emulators[$0] != nil }.map { Choice(id: $0.rawValue, name: $0.displayName) },
-                           shortcut: item.status == .ready ? Scanner.shortcut(for: item, installed: installed) : nil)
-        })
+                           shortcut: status == "ready" ? Scanner.shortcut(for: item, installed: installed) : nil, appid: line?.appid)
+        }
+        // Emulated games in Steam whose ROM isn't in these folders: their name and artwork can be edited all the same.
+        let shown = Set(rows.compactMap(\.appid))
+        let others = p.shortcuts.compactMap { line -> ScanRow? in
+            guard let appid = line.appid, !shown.contains(appid), let launch = EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions),
+                  let rom = launch.romPath else { return nil }
+            let console = Consoles.candidates(emulator: launch.emulator, coreFile: launch.coreFile, fingerprints: []).first.flatMap(Consoles.byID)
+            return ScanRow(id: "steam-\(appid)", title: line.name ?? Titles.clean(rom), folder: (rom as NSString).deletingLastPathComponent,
+                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
+                           emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
+        }
+        return ScanResult(folders: folders, items: rows + others)
+    }
+
+    private func romCandidates(_ p: RomCandidatesParams) -> RomCandidatesResult {
+        let folders = romFolders()
+        let existing = Set(existingRomPaths(p.shortcuts).map(Self.resolvePath))
+        let items = Library.candidates(consoleId: p.consoleId, title: p.title, folders: folders.filter { !$0.missing }.map(\.path),
+                                       existing: existing, scanner: Scanner(installed: resolvedInstalled(shortcuts: p.shortcuts).installed, hasher: hasher))
+        return RomCandidatesResult(consoleName: Consoles.byID(p.consoleId)?.name ?? "", folders: folders, items: items)
+    }
+
+    private func artworkURLs(_ p: ArtworkURLsParams) async throws -> ArtworkURLs {
+        let key = "artwork-\(p.gameId)"
+        if let hit = cache?.get(key, as: ArtworkURLs.self), Date().timeIntervalSince(hit.savedAt) < Library.artworkMaxAge {
+            return hit.value
+        }
+        let urls = try await artwork.artURLs(title: p.title)
+        if !artwork.key.isEmpty { cache?.put(key, urls) }  // a later build with a key asks for itself
+        return urls
     }
 
     static let recentPages = 10
@@ -376,6 +601,9 @@ public final class BridgeHandler: BridgeHandling {
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
         guard let s = await services() else { return PanelBuilder.signedOut() }
+        if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {
+            return await payload(for: .matched(gameId: gameId, consoleId: consoleId, verification: .verified), shortcut, s, fresh: fresh)
+        }
         do {
             return await payload(for: try await s.matcher.resolve(shortcut), shortcut, s, fresh: fresh)
         } catch {

@@ -5,41 +5,59 @@ import WinSDK
 
 /// The empty file that makes Steam serve its DevTools port on 127.0.0.1.
 public struct DebugMarker: Sendable {
-    /// Steam's install folder: it reads the marker from there at launch.
-    public static var defaultDirectory: URL {
+    /// Steam's install folder: it reads the marker from there at launch. On Linux there can be several (native, Flatpak, Snap),
+    /// and nothing tells which one the user starts, so every one that exists gets the marker.
+    public static var defaultDirectories: [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         #if os(macOS)
-        return home.appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS")
+        return [home.appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS")]
         #elseif os(Windows)
         let reg = runProcess("C:\\Windows\\System32\\reg.exe", ["query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath"]).output
         let path = reg.components(separatedBy: "REG_SZ").dropFirst().first?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return URL(fileURLWithPath: path.flatMap { $0.isEmpty ? nil : $0 } ?? "C:\\Program Files (x86)\\Steam")
+        return [URL(fileURLWithPath: path.flatMap { $0.isEmpty ? nil : $0 } ?? "C:\\Program Files (x86)\\Steam")]
         #else
-        // ~/.steam/steam links to the native install; the Flatpak keeps its own.
-        let candidates = [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"].map(home.appendingPathComponent)
-        return candidates.first { FileManager.default.fileExists(atPath: $0.path) } ?? candidates[0]
+        return linuxDirectories(home: home)
         #endif
     }
 
-    public let url: URL
-
-    public init(directory: URL = DebugMarker.defaultDirectory) {
-        url = directory.appendingPathComponent(".cef-enable-remote-debugging")
+    /// ~/.steam/steam links to the native install (in ~/.steam/debian-installation with Debian's package).
+    static func linuxDirectories(home: URL) -> [URL] {
+        let candidates = [".steam/steam", ".local/share/Steam", ".steam/debian-installation", ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+                          "snap/steam/common/.local/share/Steam"].map(home.appendingPathComponent)
+        var seen = Set<String>()
+        let found = candidates.filter { FileManager.default.fileExists(atPath: $0.path) && seen.insert($0.resolvingSymlinksInPath().path).inserted }
+        return found.isEmpty ? [candidates[0]] : found
     }
 
-    public func exists() -> Bool { FileManager.default.fileExists(atPath: url.path) }
+    public let urls: [URL]
 
+    public init(directories: [URL] = DebugMarker.defaultDirectories) {
+        urls = directories.map { $0.appendingPathComponent(".cef-enable-remote-debugging") }
+    }
+
+    public func exists() -> Bool { urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+
+    /// Writes it everywhere it's missing; one folder that can't be written doesn't keep the others from getting it.
     public func ensure() throws {
-        if !exists() { try Data().write(to: url) }
+        var failure: Error?
+        for url in urls where !FileManager.default.fileExists(atPath: url.path) {
+            do { try Data().write(to: url) } catch { failure = error }
+        }
+        if let failure { throw failure }
     }
 
     public func remove() throws {
-        if exists() { try FileManager.default.removeItem(at: url) }
+        var failure: Error?
+        for url in urls where FileManager.default.fileExists(atPath: url.path) {
+            do { try FileManager.default.removeItem(at: url) } catch { failure = error }
+        }
+        if let failure { throw failure }
     }
 
+    /// The first one's; any later ones belong to other Steam installs, and a port that answers settles it anyway.
     /// Falls back to the modification date where the file system keeps no creation date; the file is never written after creation.
     public var createdAt: Date? {
-        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let attrs = urls.lazy.compactMap { try? FileManager.default.attributesOfItem(atPath: $0.path) }.first
         return (attrs?[.creationDate] ?? attrs?[.modificationDate]) as? Date
     }
 }
