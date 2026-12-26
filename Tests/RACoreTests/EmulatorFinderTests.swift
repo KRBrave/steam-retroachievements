@@ -2,6 +2,13 @@ import Foundation
 import Testing
 @testable import RACore
 
+// Windows goes by the file name instead of a permission.
+#if os(Windows)
+private let exe = ".exe"
+#else
+private let exe = ""
+#endif
+
 private func touchExec(_ root: URL, _ rel: String) -> URL {
     touch(root, rel)
     let url = root.appendingPathComponent(rel)
@@ -123,6 +130,8 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     #expect(found[.skyemu]?.exe == appData.appendingPathComponent("EmuDeck/Emulators/SkyEmu/SkyEmu.exe").path)
 }
 
+// These two rely on the executable permission, which Windows doesn't have.
+#if !os(Windows)
 @Test func detectsLinuxPathsAppImagesFlatpaksAndEmuDeckLaunchers() {
     let root = tempDir()
     let home = root.appendingPathComponent("home")
@@ -178,6 +187,7 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     #expect(found[.dolphin]?.exe == dolphin.appendingPathComponent("Contents/MacOS/Dolphin").path)
     #expect(found[.flycast] == nil)
 }
+#endif
 
 // MARK: 3. Learning from Steam shortcuts
 
@@ -240,13 +250,12 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     let dir = tempDir()
     let folderFile = dir.appendingPathComponent("rom-folder.txt")
     let detected = touchExec(dir, "detected/pcsx2-qt")
-    let customApp = makeApp(dir, "MyPCSX2.app", exeName: "PCSX2")
-    let renamedBin = touchExec(dir, "renamed-ps2-emu")
+    let renamedBin = touchExec(dir, "renamed-ps2-emu\(exe)")
     let nonExec = dir.appendingPathComponent("notes.txt")
     touch(dir, "notes.txt")
-    let wrongEmu = touchExec(dir, "DuckStation")
+    let wrongEmu = touchExec(dir, "DuckStation\(exe)")
     let folderWithEmu = dir.appendingPathComponent("pcsx2-folder")
-    let emuInFolder = touchExec(folderWithEmu, "pcsx2-qtx64-avx2")
+    let emuInFolder = touchExec(folderWithEmu, "pcsx2-qtx64-avx2\(exe)")
     let emptyFolder = dir.appendingPathComponent("empty-folder")
     try FileManager.default.createDirectory(at: emptyFolder, withIntermediateDirectories: true)
 
@@ -287,10 +296,15 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     let fromFolder = try await call("locateEmulator", #"{"emulator":"pcsx2","path":"\#(folderWithEmu.path)"}"#)
     #expect(fromFolder["path"] as? String == emuInFolder.path && fromFolder["error"] is NSNull)
 
-    // macOS .app bundle resolves to its executable and beats detected in settings
+    // macOS .app bundle resolves to its executable; the last choice beats detected in settings
+    #if os(Windows)
+    let chosenExe = emuInFolder.path
+    #else
+    let customApp = makeApp(dir, "MyPCSX2.app", exeName: "PCSX2")
     let fromApp = try await call("locateEmulator", #"{"emulator":"pcsx2","path":"\#(customApp.path)"}"#)
-    let resolvedAppExe = customApp.appendingPathComponent("Contents/MacOS/PCSX2").path
-    #expect(fromApp["path"] as? String == resolvedAppExe && fromApp["error"] is NSNull)
+    let chosenExe = customApp.appendingPathComponent("Contents/MacOS/PCSX2").path
+    #expect(fromApp["path"] as? String == chosenExe && fromApp["error"] is NSNull)
+    #endif
 
     // Saved next to folderFile in emulators.json
     let emulatorsJson = dir.appendingPathComponent("emulators.json")
@@ -303,7 +317,7 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     let pcsx2Row = emus.first { $0["id"] as? String == "pcsx2" }
     #expect(pcsx2Row?["installed"] as? Bool == true)
     #expect(pcsx2Row?["chosen"] as? Bool == true)
-    #expect(pcsx2Row?["path"] as? String == resolvedAppExe)
+    #expect(pcsx2Row?["path"] as? String == chosenExe)
     let flycastRow = emus.first { $0["id"] as? String == "flycast" }
     #expect(flycastRow?["installed"] as? Bool == true)
     #expect(flycastRow?["chosen"] as? Bool == false)
@@ -371,7 +385,7 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     let dir = tempDir()
     let folderFile = dir.appendingPathComponent("rom-folder.txt")
     let detected = touchExec(dir, "detected/pcsx2-qt")
-    let picked = touchExec(dir, "picked/pcsx2-custom")
+    let picked = touchExec(dir, "picked/pcsx2-custom\(exe)")
     let handler = BridgeHandler(services: { nil }, actions: BridgeActions(chooseFile: { picked.path }), push: { _ in },
                                 installed: { Installed(emulators: [.pcsx2: Launcher(exe: detected.path)], coresDirectories: []) },
                                 hasher: PathHasher(byFile: [:]), folderFile: folderFile)

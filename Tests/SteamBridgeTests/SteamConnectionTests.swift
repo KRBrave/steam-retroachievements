@@ -76,7 +76,16 @@ private final class Flag: @unchecked Sendable {
     #expect(throws: (any Error).self) { try marker.ensure() }
     #expect(FileManager.default.fileExists(atPath: flatpak.appendingPathComponent(".cef-enable-remote-debugging").path))
     #expect(DebugMarker.linuxDirectories(home: home.appendingPathComponent("nobody")).count == 1)
-    // Nor does one that can't be cleaned up: a folder can't be deleted like a file here, as it isn't writable.
+}
+
+#if !os(Windows)
+// Nor does one that can't be cleaned up: a file can't be deleted from a folder that isn't writable.
+@Test(.enabled(if: geteuid() != 0, "root ignores file permissions"))
+func markerRemovalContinuesPastFailures() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let flatpak = home.appendingPathComponent("flatpak")
+    try FileManager.default.createDirectory(at: flatpak, withIntermediateDirectories: true)
     let locked = home.appendingPathComponent("locked")
     try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
     let both = DebugMarker(directories: [locked, flatpak])
@@ -86,6 +95,7 @@ private final class Flag: @unchecked Sendable {
     #expect(throws: (any Error).self) { try both.remove() }
     #expect(!FileManager.default.fileExists(atPath: flatpak.appendingPathComponent(".cef-enable-remote-debugging").path))
 }
+#endif
 
 @Test func picksSharedJSContext() throws {
     let json = #"""
