@@ -2860,12 +2860,14 @@
 
   // ---------------------------------------------------------------- unlock toasts
   // While a shortcut matched to an RA game runs, RA is asked for new unlocks every 3 s; each one gets Steam's own achievement toast.
-  const sessions = new Map();  // running shortcut → { since, matched, busy, next }
+  const sessions = new Map();  // running shortcut → { since, matched, rarity, busy, next }
   const toasted = new Set();   // "achievement:date", so each unlock pops once
   const toast = (appid, u) => {
     const [eType, target] = Object.entries(NotificationStore.GetNotificationTargets()).find(([, t]) => t.strTest === "Achievement") ?? [];
     if (!target) return log("error", "Steam's achievement toast not found");
-    const data = target.proto.fromObject({ achievement_id: String(u.id), appid, name: u.title, description: u.description, image_url: u.image, achieved: true, rtime_unlocked: u.date });
+    const data = target.proto.fromObject({ achievement_id: String(u.id), appid, name: u.title, description: u.description, image_url: u.image, achieved: true, rtime_unlocked: u.date,
+      // Under 10 gets Steam's gold glow, 0 included: left out when unknown, and for leaderboards.
+      ...(u.rarity != null && { global_achieved_pct: u.rarity }) });
     // Where Steam's client sends a native unlock (Q17): it shows in Game Mode, the game's overlay, or the desktop corner.
     NotificationStore.OnNotification(NotificationStore.m_nNextTestNotificationID++, Number(eType), data.serializeBinary());
   };
@@ -2886,10 +2888,11 @@
           if (!s.matched) continue;
           s.gameIds = lbGameIds(panel);
           s.icon = panel.game.iconURL;
+          s.rarity = new Map(setsOf(panel).flatMap((sp) => sp.achievements ?? []).map((r) => [String(r.id), r.rarity]));
         }
         for (const u of await call("unlocks", { since: s.since })) {
           const key = `${u.id}:${u.date}`;
-          if (!toasted.has(key)) { toasted.add(key); toast(appid, u); }
+          if (!toasted.has(key)) { toasted.add(key); toast(appid, { ...u, rarity: s.rarity.get(String(u.id)) }); }
         }
         // A score sent to a leaderboard since the game started: Steam's toast with the board, the score and the rank. RA is asked every 30 s.
         if (Date.now() >= (s.nextBest ?? 0)) {
