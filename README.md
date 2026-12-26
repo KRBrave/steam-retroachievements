@@ -30,7 +30,11 @@ You play your retro games through Steam, but their achievements live on a websit
 
 | Achievements page | Add Games |
 |---|---|
-| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the ROM folders and the games found in them](docs/screenshots/add-games.png) |
+| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the games found in a ROM folder, with a preview of how the picked one will look in Steam](docs/screenshots/add-games.png) |
+
+| Games you've played, not installed yet | Names and artwork |
+|---|---|
+| ![The page of a game without a ROM: Steam's Install button and the game's achievements](docs/screenshots/install-button.png) | ![Picking a cover for a game in Add Games, with its name, sort name, wide cover, hero, logo and icon also editable](docs/screenshots/edit-artwork.png) |
 
 | In-game menu: Achievements | In-game menu: Subsets |
 |---|---|
