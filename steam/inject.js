@@ -2517,6 +2517,7 @@
       gameid: String((BigInt(appid) << 32n) | 0x2000000n), minutes_playtime_forever: row.minutes, minutes_playtime_last_two_weeks: 0,
       rt_last_time_played: row.lastPlayed, rt_recent_activity_time: row.lastPlayed, rt_original_release_date: 0, rt_steam_release_date: 0,
       xbox_controller_support: -1, most_available_clientid: "0", selected_clientid: "0",
+      rt_custom_image_mtime: 1,  // "has custom images": without it Steam's page never places the logo
       per_client_data: [{ toObject: () => ({ clientid: "0", client_name: "", display_status: READY_TO_INSTALL, status_percentage: 0, installed: false, is_available_on_current_platform: true }) }],
       store_tag: [], store_category: [], content_descriptors: [], remote_per_client_data: [] };
     const overview = new overviewProto.constructor();
