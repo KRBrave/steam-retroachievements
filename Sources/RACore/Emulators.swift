@@ -16,6 +16,38 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// Lowercased stem that executable, bundle, and folder names start with.
+    public var baseName: String { rawValue }
+
+    /// Flags that consume the next command-line word for this emulator (same short letter means different things across emulators).
+    var flagsWithValue: Set<String> {
+        switch self {
+        case .retroarch:
+            ["-L", "--libretro", "-c", "--config", "--appendconfig", "-s", "--save", "-S", "--savestate",
+             "-e", "--entryslot", "-C", "--connect", "-P", "--play-replay", "-R", "--record-replay",
+             "-r", "--record", "--recordconfig", "--subsystem", "--log-file", "--set-shader",
+             "--nick", "--port", "--password", "--spectate-password", "--size",
+             "--ups", "--bps", "--ips", "--xdelta", "--max-frames", "--max-frames-ss-path",
+             "--libretro-database", "--command"]
+        case .dolphin:
+            ["-e", "--exec", "-C", "--config", "-u", "--user", "-v", "--video_backend",
+             "-a", "--audio_emulation", "-n", "--nand_title", "-m", "--movie", "--save_state", "--platform"]
+        case .pcsx2:
+            ["-elf", "--elf", "-state", "--state", "-statefile", "--statefile", "-logfile", "--logfile",
+             "-gameargs", "--gameargs", "-cfg", "--cfg", "-cfgpath", "--cfgpath",
+             "-gs", "-pad", "-spu2", "-cdvd", "-usb", "-fw", "-dev9"]
+        case .duckstation:
+            ["-state", "--state", "-statefile", "--statefile", "-settings", "--settings",
+             "-logfile", "--logfile", "-log", "--log", "-controller", "--controller"]
+        case .ppsspp:
+            ["--state", "--log", "--loglevel", "--root", "--cpu", "--graphics", "--scale", "--timeout", "--appendconfig"]
+        case .flycast:
+            ["-config", "--config"]
+        case .skyemu:
+            []
+        }
+    }
+
     public var appNames: [String] {
         switch self {
         case .ppsspp: ["PPSSPPSDL", "PPSSPP"]
@@ -81,9 +113,16 @@ public struct EmulatorLaunch: Equatable, Sendable {
         self.emulator = emulator; self.coreFile = coreFile; self.romPath = romPath
     }
 
-    // shortcut: flag list covers common emulator flags; add any that show up in real shortcuts
-    static let flagsWithValue: Set<String> = ["-L", "--libretro", "-c", "--config", "--appendconfig", "-s", "--save",
-                                              "-S", "--savestate", "--subsystem", "--log-file", "-a", "-e", "--exec"]
+    /// ROM-like extensions preferred over unknown flag leftovers when picking the ROM from positional arguments.
+    static let romExtensions: Set<String> = [
+        "m3u", "chd", "cue", "iso", "cso", "zso", "pbp", "gdi", "cdi", "rvz", "wbfs", "gcz", "gcm", "ciso", "wia", "dol", "elf", "wad", "nkit",
+        "sfc", "smc", "fig", "swc", "bs", "nes", "unf", "unif", "fds", "gb", "gbc", "gba", "nds", "dsi", "3ds", "cci", "cxi", "cia",
+        "z64", "n64", "v64", "ndd", "md", "gen", "smd", "32x", "sms", "gg", "sg", "bin", "pce", "sgx", "lnx", "ngp", "ngc",
+        "j64", "jag", "min", "a26", "a52", "a78", "dosz", "vb", "rom", "mx1", "mx2", "dsk", "d64", "t64", "prg", "crt",
+        "p", "tzx", "adf", "hdf", "lha", "st", "msa", "stx", "sna", "cdt", "col", "int", "vec", "d88", "d98", "fdi", "hdi",
+        "dim", "xdf", "ws", "wsc", "chf", "tap", "z80", "mgw", "sv", "2d", "tic", "k7", "fd", "sap", "hex", "wasm", "8xp", "8xk", "uze",
+        "zip", "7z", "rar", "gz", "img", "mdf", "mds", "ccd", "ecm", "nrg", "toc",
+    ]
 
     #if os(Windows)
     public static let backslashEscapes = false  // backslashes are path separators there
@@ -102,19 +141,23 @@ public struct EmulatorLaunch: Equatable, Sendable {
 
     static func parse(exePath: String, args: [String]) -> EmulatorLaunch? {
         var args = args
+        let last = exePath.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? exePath
+        let lowerLast = last.lowercased()
         // `arch -arm64 <emulator> …`: Steam on macOS launches games as x86_64, so shortcuts wrap emulators in arch.
-        if (exePath as NSString).lastPathComponent == "arch" {
+        if last == "arch" {
             guard let i = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
             return parse(exePath: args[i], args: Array(args[(i + 1)...]))
         }
         // `env VAR=value … <emulator> …`
-        if (exePath as NSString).lastPathComponent == "env" {
+        if last == "env" {
             guard let i = args.firstIndex(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
             return parse(exePath: args[i], args: Array(args[(i + 1)...]))
         }
-        // EmuDeck for Windows: `cmd /k start … powershell … -Command "& {<launcher>.ps1 '<arg>' '<rom>'}" …`. The launcher passes
-        // its arguments on to the emulator, like the Linux .sh ones; PowerShell quotes them in single quotes, never with backslashes.
-        if ["cmd", "cmd.exe", "powershell.exe", "pwsh.exe"].contains(exePath.split { $0 == "/" || $0 == "\\" }.last?.lowercased() ?? "") {
+        // EmuDeck for Windows: `cmd /k start … powershell … -Command "& {<launcher>.ps1 '<arg>' '<rom>'}" …`, or `powershell -File <launcher>.ps1 …`.
+        if ["cmd", "cmd.exe", "powershell.exe", "pwsh.exe"].contains(lowerLast) {
+            if let i = args.firstIndex(where: { $0.lowercased() == "-file" }), i + 1 < args.count {
+                return parse(exePath: args[i + 1], args: Array(args[(i + 2)...]))
+            }
             guard let i = args.firstIndex(where: { $0.lowercased() == "-command" }), i + 1 < args.count else { return nil }
             var script = args[i + 1].trimmingCharacters(in: .whitespaces)
             if script.hasPrefix("&") { script = script.dropFirst().trimmingCharacters(in: .whitespaces) }
@@ -124,13 +167,14 @@ public struct EmulatorLaunch: Equatable, Sendable {
             return parse(exePath: launcher, args: Array(words.dropFirst()))
         }
         // `flatpak run [options] <app id> …`
-        if (exePath as NSString).lastPathComponent == "flatpak" {
+        if last == "flatpak" {
             guard let r = args.firstIndex(of: "run"), let i = args[(r + 1)...].firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
             return parse(exePath: args[i], args: Array(args[(i + 1)...]))
         }
         let emulator: Emulator
         if ["open", "/usr/bin/open"].contains(exePath) {
-            guard let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count, let e = match(args[i + 1]) else { return nil }
+            guard let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count,
+                  let e = EmulatorFinder.match(args[i + 1], allowBareDolphin: true) else { return nil }
             emulator = e
             args = args.firstIndex(of: "--args").map { Array(args[($0 + 1)...]) } ?? []
         } else {
@@ -138,47 +182,108 @@ public struct EmulatorLaunch: Equatable, Sendable {
             emulator = e
         }
 
-        var core: String?, rom: String?
+        let valueFlags = emulator.flagsWithValue
+        let takesValue = { (flag: String) -> Bool in
+            if valueFlags.contains(flag) { return true }
+            return flag.count > 2 && valueFlags.contains(flag.lowercased())
+        }
+
+        var core: String?, explicitRom: String?
+        var positionals: [String] = []
         var i = 0
         while i < args.count {
             let a = args[i]
             if a == "--" {
-                if i + 1 < args.count { rom = args[i + 1] }
+                if i + 1 < args.count { explicitRom = args[i + 1] }
                 break
-            } else if a.hasPrefix("--libretro=") {
+            } else if emulator == .retroarch, a.hasPrefix("--libretro=") {
                 core = String(a.dropFirst("--libretro=".count))
-            } else if a.hasPrefix("--exec=") {
-                rom = String(a.dropFirst("--exec=".count))
-            } else if flagsWithValue.contains(a) {
-                if (a == "-L" || a == "--libretro"), i + 1 < args.count { core = args[i + 1] }
-                if (a == "-e" || a == "--exec"), i + 1 < args.count { rom = args[i + 1] }  // Dolphin: -e <rom>
+            } else if emulator == .dolphin, a.hasPrefix("--exec=") {
+                explicitRom = String(a.dropFirst("--exec=".count))
+            } else if takesValue(a) {
+                if emulator == .retroarch, (a == "-L" || a == "--libretro"), i + 1 < args.count { core = args[i + 1] }
+                if emulator == .dolphin, (a == "-e" || a == "--exec"), i + 1 < args.count { explicitRom = args[i + 1] }
                 i += 1
             } else if !a.hasPrefix("-") {
-                rom = a
+                positionals.append(a)
             }
             i += 1
         }
-        // Older EmuDeck parsers quote the ROM as "'/path'"; its launchers strip the inner quotes too.
-        if let r = rom, r.count > 1, r.hasPrefix("'"), r.hasSuffix("'") { rom = String(r.dropFirst().dropLast()) }
+        let rom = explicitRom.map(stripLegacyQuotes) ?? bestRomCandidate(positionals.map(stripLegacyQuotes))
         return EmulatorLaunch(emulator: emulator, coreFile: core, romPath: rom)
     }
 
-    /// An exe, `open -a` or Flatpak id names emulator E if it ends in `/<name>`, `/<name>.app`, `/<name>.exe`, or `/<name>.sh` or `.ps1`
-    /// (EmuDeck's launchers, which pass their arguments on to the emulator), or contains `<name>.app/`;
-    /// an AppImage names E if its file name starts with `<name>`.
-    static func match(_ path: String) -> Emulator? {
-        var p = path.lowercased().replacingOccurrences(of: "\\", with: "/")
-        let names = { (e: Emulator) in (e.appNames + e.binaryNames + [e.flatpakID].compactMap { $0 }).map { $0.lowercased() } }
-        if p.hasSuffix(".appimage") {
-            let file = (p as NSString).lastPathComponent
-            return Emulator.allCases.first { names($0).contains { file.hasPrefix($0) } }
+    /// Extracts the runnable launcher from a shortcut (unwrapping `arch`/`env`/`flatpak`/`open`); skips `.ps1` `-Command` wrappers
+    /// that can't be started by appending emulator arguments.
+    static func extractLauncher(exe: String, launchOptions: String,
+                                backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> (emulator: Emulator, launcher: Launcher, isWrapperScript: Bool)? {
+        let target = tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
+        return extractLauncher(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
+    }
+
+    private static func extractLauncher(exePath: String, args: [String]) -> (emulator: Emulator, launcher: Launcher, isWrapperScript: Bool)? {
+        let last = exePath.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? exePath
+        let lowerLast = last.lowercased()
+        if last == "arch" {
+            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
+            return extractLauncher(exePath: args[i], args: Array(args[(i + 1)...]))
         }
-        if p.hasSuffix(".exe") || p.hasSuffix(".ps1") { p.removeLast(4) } else if p.hasSuffix(".sh") { p.removeLast(3) }
-        return Emulator.allCases.first { e in
-            names(e).contains { app in
-                p == app || p.hasSuffix("/\(app)") || p.hasSuffix("/\(app).app") || p.contains("\(app).app/") || p == "\(app).app"
+        if last == "env" {
+            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") && !$0.contains("=") }) else { return nil }
+            return extractLauncher(exePath: args[i], args: Array(args[(i + 1)...]))
+        }
+        if ["cmd", "cmd.exe", "powershell.exe", "pwsh.exe"].contains(lowerLast) {
+            if ["powershell.exe", "pwsh.exe"].contains(lowerLast),
+               let i = args.firstIndex(where: { $0.lowercased() == "-file" }), i + 1 < args.count,
+               let e = match(args[i + 1]) {
+                let prefix = args[..<i].joined(separator: " ")
+                let fileArg = "-File \"\(args[i + 1])\""
+                return (e, Launcher(exe: exePath, args: prefix.isEmpty ? fileArg : "\(prefix) \(fileArg)"), true)
             }
+            return nil
         }
+        if last == "flatpak" {
+            guard let r = args.firstIndex(of: "run"), let i = args[(r + 1)...].firstIndex(where: { !$0.hasPrefix("-") }),
+                  let e = match(args[i]) else { return nil }
+            return (e, Launcher(exe: exePath, args: "run \(args[i])"), false)
+        }
+        if ["open", "/usr/bin/open"].contains(exePath) {
+            guard let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count else { return nil }
+            let app = args[i + 1]
+            guard app.contains("/") || app.lowercased().hasSuffix(".app"),
+                  let e = EmulatorFinder.match(app, allowBareDolphin: true) else { return nil }
+            return (e, Launcher(exe: app), false)
+        }
+        guard let e = match(exePath) else { return nil }
+        let lower = exePath.lowercased()
+        if lower.hasSuffix(".ps1") { return nil }
+        return (e, Launcher(exe: exePath), lower.hasSuffix(".sh"))
+    }
+
+    private static func stripLegacyQuotes(_ s: String) -> String {
+        // Older EmuDeck parsers quote the ROM as "'/path'"; its launchers strip the inner quotes too.
+        s.count > 1 && s.hasPrefix("'") && s.hasSuffix("'") ? String(s.dropFirst().dropLast()) : s
+    }
+
+    private static func bestRomCandidate(_ candidates: [String]) -> String? {
+        guard candidates.count > 1 else { return candidates.first }
+        let fm = FileManager.default
+        var best: (value: String, score: Int)?
+        for c in candidates {
+            let ext = (c.replacingOccurrences(of: "\\", with: "/") as NSString).pathExtension.lowercased()
+            let hasRomExt = !ext.isEmpty && romExtensions.contains(ext)
+            var isDir: ObjCBool = false
+            let isFile = fm.fileExists(atPath: c, isDirectory: &isDir) && !isDir.boolValue
+            let score = (hasRomExt ? 2 : 0) + (isFile ? 1 : 0)
+            if best == nil || score >= best!.score { best = (c, score) }
+        }
+        return best?.value
+    }
+
+    /// Unified name matcher shared with on-disk emulator detection.
+    static func match(_ path: String) -> Emulator? {
+        EmulatorFinder.match(path)
     }
 
     /// Shell-style splitting: double quotes, single quotes and (unless turned off) backslash escapes.

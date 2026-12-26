@@ -5,9 +5,13 @@ public struct ShortcutInfo: Codable, Equatable, Sendable {
     public var name: String
     public var exe: String
     public var launchOptions: String
+    /// Set for an uninstalled library entry: nothing to launch, but the RA game is already known.
+    public var gameId: Int?
+    public var consoleId: Int?
 
-    public init(appid: UInt32, name: String, exe: String, launchOptions: String) {
+    public init(appid: UInt32, name: String, exe: String, launchOptions: String, gameId: Int? = nil, consoleId: Int? = nil) {
         self.appid = appid; self.name = name; self.exe = exe; self.launchOptions = launchOptions
+        self.gameId = gameId; self.consoleId = consoleId
     }
 }
 
@@ -61,15 +65,25 @@ public actor Matcher {
             }
         }
 
-        let keys = Set([Titles.key(Titles.clean(rom)), Titles.key(Titles.clean(s.name))].filter { !$0.isEmpty })
+        let keys = Titles.keys(name: s.name, rom: rom)
         for console in state.consoles {
-            let hits = try await ra.gameList(consoleId: console).filter { keys.contains(Titles.key($0.title)) && Titles.subsetName($0.title) == nil }
-            if let best = hits.min(by: { ($0.numAchievements == 0 ? 1 : 0, $0.id) < ($1.numAchievements == 0 ? 1 : 0, $1.id) }) {
+            let hits = try await ra.gameList(consoleId: console).filter { !keys.isDisjoint(with: Titles.keys($0.title)) && Titles.subsetName($0.title) == nil }
+            // One with achievements, then the released game rather than a ~Prototype~ or ~Hack~ of the same name.
+            let rank = { (g: RAGameListEntry) in (g.numAchievements == 0 ? 1 : 0, g.title.hasPrefix("~") ? 1 : 0, g.id) }
+            if let best = hits.min(by: { rank($0) < rank($1) }) {
                 try? save(rom, best.id, console, manual: false, state)
                 return .matched(gameId: best.id, consoleId: console, verification: state.base)
             }
         }
         return .notMatched(consoleId: state.consoles.first, verification: state.base)
+    }
+
+    /// The base game a shortcut stands for in the library: its match, or the remembered one when RA can't be asked.
+    func installedGame(_ s: ShortcutInfo) async -> Int? {
+        if case let .matched(gameId, consoleId, _) = try? await resolve(s) {
+            return (try? await baseId(gameId, consoleId: consoleId)) ?? gameId
+        }
+        return EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions)?.romPath.flatMap { store.record(romPath: $0)?.gameId }
     }
 
     public func choose(_ s: ShortcutInfo, gameId: Int, consoleId: Int) async throws -> Resolution {

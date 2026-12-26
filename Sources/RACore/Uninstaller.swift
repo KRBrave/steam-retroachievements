@@ -1,21 +1,21 @@
 import Foundation
 
 public struct UninstallPaths: Sendable {
-    public var marker, dataDir, log: URL
+    public var dataDir, log: URL
     /// The .app to trash on macOS; nil elsewhere, where the user deletes the program's folder.
     public var app: URL?
-    public init(marker: URL, dataDir: URL, log: URL, app: URL?) {
-        self.marker = marker; self.dataDir = dataDir; self.log = log; self.app = app
+    public init(dataDir: URL, log: URL, app: URL?) {
+        self.dataDir = dataDir; self.log = log; self.app = app
     }
 }
 
 public enum Uninstaller {
-    /// Removes everything the app made except the Steam shortcuts it added, then moves the app to the Trash (macOS).
+    /// Removes everything the app made except the Steam shortcuts it added (and Steam's debug switch, which the caller removes), then moves the app to the Trash (macOS).
     public static func run(_ p: UninstallPaths, deleteCredentials: () -> Void, disableLogin: () -> Void) throws {
         let fm = FileManager.default
         disableLogin()
         deleteCredentials()
-        for url in [p.marker, p.dataDir, p.log] where fm.fileExists(atPath: url.path) {
+        for url in [p.dataDir, p.log] where fm.fileExists(atPath: url.path) {
             try fm.removeItem(at: url)
         }
         #if os(macOS)

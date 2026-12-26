@@ -218,3 +218,62 @@ func installed(cores: [String]) -> Installed {
         .scan(folder: root, existingRomPaths: [], consoleOverrides: [:], emulatorOverrides: [:]).first
     #expect(item?.emulator == .retroarch && item?.status == .ready)
 }
+
+@Test func m3uHidesOnlyListedDiscsAndTheirTracks() throws {
+    let root = tempDir()
+    let psx = root.appendingPathComponent("psx")
+    try FileManager.default.createDirectory(at: psx, withIntermediateDirectories: true)
+    try "FF7 (Disc 1).cue\nFF7 (Disc 2).cue\n".write(to: psx.appendingPathComponent("FF7.m3u"), atomically: true, encoding: .utf8)
+    try "FILE \"FF7 (Disc 1).bin\" BINARY\n  TRACK 01 MODE2/2352\n".write(to: psx.appendingPathComponent("FF7 (Disc 1).cue"), atomically: true, encoding: .utf8)
+    try "FILE \"FF7 (Disc 2).bin\" BINARY\n  TRACK 01 MODE2/2352\n".write(to: psx.appendingPathComponent("FF7 (Disc 2).cue"), atomically: true, encoding: .utf8)
+    touch(root, "psx/FF7 (Disc 1).bin")
+    touch(root, "psx/FF7 (Disc 2).bin")
+    touch(root, "psx/Crash Bandicoot.chd")
+    try "FILE \"Spyro.bin\" BINARY\n  TRACK 01 MODE2/2352\n".write(to: psx.appendingPathComponent("Spyro.cue"), atomically: true, encoding: .utf8)
+    touch(root, "psx/Spyro.bin")
+
+    let scanner = Scanner(installed: installed(cores: []), hasher: PathHasher(byFile: [:]))
+    let names = scanner.files(in: root).map { ($0.romPath as NSString).lastPathComponent }.sorted()
+    #expect(names == ["Crash Bandicoot.chd", "FF7.m3u", "Spyro.cue"])
+}
+
+@Test func cueAndGdiHideOnlyNamedTracksWithFallbackWhenUnreadable() throws {
+    let root = tempDir()
+    let dc = root.appendingPathComponent("dreamcast")
+    try FileManager.default.createDirectory(at: dc, withIntermediateDirectories: true)
+    try "2\n1 0 4 2352 \"Sonic (Track 1).bin\" 0\n2 450 0 2352 \"Sonic (Track 2).raw\" 0\n"
+        .write(to: dc.appendingPathComponent("Sonic.gdi"), atomically: true, encoding: .utf8)
+    touch(root, "dreamcast/Sonic (Track 1).bin")
+    touch(root, "dreamcast/Sonic (Track 2).raw")
+    touch(root, "dreamcast/Standalone.bin")
+
+    // Unreadable/corrupt cue in another folder falls back to hiding sibling .bin/.raw/.img
+    touch(root, "psx/Broken.cue")
+    touch(root, "psx/Broken.bin")
+
+    let scanner = Scanner(installed: installed(cores: []), hasher: PathHasher(byFile: [:]))
+    let names = scanner.files(in: root).map { ($0.romPath as NSString).lastPathComponent }.sorted()
+    #expect(names == ["Broken.cue", "Sonic.gdi", "Standalone.bin"])
+}
+
+@Test func m3uHidesCueAndTracksInSubfolder() throws {
+    let root = tempDir()
+    let psx = root.appendingPathComponent("psx")
+    let discs = psx.appendingPathComponent("discs")
+    try FileManager.default.createDirectory(at: discs, withIntermediateDirectories: true)
+    try "discs/MGS (Disc 1).cue\n".write(to: psx.appendingPathComponent("MGS.m3u"), atomically: true, encoding: .utf8)
+    try "FILE \"MGS (Disc 1).bin\" BINARY\n".write(to: discs.appendingPathComponent("MGS (Disc 1).cue"), atomically: true, encoding: .utf8)
+    touch(root, "psx/discs/MGS (Disc 1).bin")
+    touch(root, "psx/Tekken 3.chd")
+
+    let scanner = Scanner(installed: installed(cores: []), hasher: PathHasher(byFile: [:]))
+    let names = scanner.files(in: root).map { ($0.romPath as NSString).lastPathComponent }.sorted()
+    #expect(names == ["MGS.m3u", "Tekken 3.chd"])
+}
+
+@Test func scannedNamesReadNaturally() {
+    let root = tempDir()
+    touch(root, "snes/Legend of Zelda, The - A Link to the Past (USA).sfc")
+    let items = Scanner(installed: installed(cores: ["snes9x"]), hasher: PathHasher(byFile: [:])).scan(folder: root, existingRomPaths: [], consoleOverrides: [:], emulatorOverrides: [:])
+    #expect(items.map(\.title) == ["The Legend of Zelda - A Link to the Past"])
+}

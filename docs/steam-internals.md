@@ -167,3 +167,23 @@ Steam's UI moved from webpack to Vite ES modules (`library.js` + `chunk~<hash>.j
 - **Queries (Q20):** the schema's key is now `["achievements", appid, "schema_v2"]`, same shape. A new `local_user_achievements` entry is merged over the user's; for a shortcut it's null.
 - **Icons:** the schema's icons are file names that `urlStore.BuildCachedAchievementIconURL(appid, icon)` turns into `steamloopback.host/clientassets/achievements/…`. A whole URL broke on that, so the script lets `https:` ones through.
 - For the dev loop (`scripts/steam-eval.mjs` with `inject.js`), `window.__sra_modules` stays from the app's last connection.
+
+## Q22 Library entries for games that aren't installed (verified 2026-12-25, Vite bundle)
+"All RetroAchievements games" adds an entry to Steam's app list for each played game without a shortcut. The entries live in memory only: a Steam restart drops them, and the script puts them back.
+- **Entry:** an instance of the overview class (`InitFromProto`'s owner), filled through a stub proto, app type shortcut. The appid is `0xFA000000 + RA game id`, the same every time, so favorites and collections keep working. `appStore.m_mapApps.merge(...)` adds them in one MobX transaction; `collectionStore.OnAppOverviewChange(added, removedIds)` updates the collections. The Installed and Ready to Play collections leave them out by themselves.
+- **Install button:** the play button only reads `per_client_data[].display_status`; 9 is "ready to install", for shortcuts too. A click ends in `SteamClient.Installs.OpenInstallWizard([appid], clientid)`, which the script replaces for these ids.
+- **Steam's client doesn't know these ids**, so nothing may pass them on: `Apps.RegisterForAppDetails` and `Apps.RemoveShortcut` are answered by the script. All three are writable own properties.
+- **Details:** fields Steam parses as 64-bit numbers can't be empty strings. `strLockedBySteamID: ""` crashed the whole game page; `"76561197960265728"` means nobody.
+- **A shortcut's own art** (2026-12-26): `overview.custom_images_found` has bit `type` for a JPEG and bit `type + 4` for a PNG, so `GetCustomImageURLs` is empty when nothing is set. `SetCustomArtworkForApp` replaces the other format, `ClearCustomArtworkForApp(appid, type)` removes both, and both show within a second. `SetShortcutSortAs` changes `overview.sort_as`. An icon set with `SetShortcutIcon` is only read when Steam starts (`RequestIconDataForApp` returns the old one); until then the script puts the image into `overview.icon_data`.
+- **Art:** `appStore.GetCustomImageURLs(app, type)` (0 cover, 1 hero, 2 logo, 3 wide cover) and `GetIconURLForApp(app)` can return any web address. The page draws a logo only when `overview.rt_custom_image_mtime` is above 0 (`BHasCustomImages`); otherwise its position stays null and neither the logo nor the name shows.
+- **A dialog in Big Picture** must sit inside the root element of the `GamepadUI_Full_Root` focus tree. Under `body` the controller can't reach it.
+- **Buttons:** `vgp_onbuttondown` bubbles to the tree's root, which then sends `vgp_onok` or `vgp_ondirection` from the focused element. To keep the D-pad inside a dialog, let `vgp_onbuttondown` through for directions and stop `vgp_ondirection` at the dialog.
+- **Testing:** `FocusNavController.DispatchVirtualGamepad` presses buttons, but Big Picture's intro movie swallows them (`m_rgCatchAllGamepadInput` has a second entry while it plays).
+
+## Q23 When Steam's UI is ready (verified 2026-12-26, Vite bundle)
+Steam's globals exist before they're filled. After `SteamClient.Browser.RestartJSContext()` on a fast Mac: `appStore`, `SteamUIStore`, `g_PopupManager`, `collectionStore` and `App` at 2.3 s with an empty `m_mapApps`, `App.BFinishedInitBeforeLogin()` true at 2.7 s, `appStore.m_bIsInitialized` with every app at 2.8 s, `MainWindowBrowserManager` and `App.GetServicesInitialized()` at 2.9 s. A slow machine or a sign-in stretches that to many seconds.
+- **Injecting on the first global** gave "appStore is not defined" and "MainWindowBrowserManager is not defined" in users' logs. On webpack builds, listing the modules that early also runs them before Steam does.
+- **`SteamConnection.readiness`** waits for `BFinishedInitBeforeLogin` (webpack builds: `BFinishedInitStageOne`) and `m_bIsInitialized`. After 60 s without them it injects anyway, in case an update renames the signal.
+- **Still there?** Every 15 s the app checks that `window.__sra` exists and puts the script back if not.
+- **The bottom bar's button** can be found without its class: its text is `LocalizationManager.m_mapTokens.get("BottomBar_AddGame")`.
+- **The port:** Steam's client also takes `-devtools-port <n>`. The app only knows 8080.

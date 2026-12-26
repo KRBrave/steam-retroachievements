@@ -1,5 +1,6 @@
 #if os(Windows)
 import Foundation
+import SteamBridge
 import Synchronization
 import WinSDK
 
@@ -12,6 +13,10 @@ enum Tray {
     static let updateCommand = 2
     static let installCommand = 3
     static let closePortCommand = 4
+    static let addGamesCommand = 5
+    static let settingsCommand = 6
+    static let restartCommand = 7
+    static let steam = Mutex(SteamState.steamNotRunning)
     static let update = Mutex<(version: String, page: URL)?>(nil)
 
     static func start() {
@@ -98,6 +103,17 @@ enum Tray {
             Task { @MainActor in _ = await AppModel.shared.installUpdate() }
             return 0
         }
+        if msg == UINT(WM_COMMAND), let function = [addGamesCommand: "openAddGames", settingsCommand: "openSettings"][Int(wParam & 0xFFFF)] {
+            Task { @MainActor in
+                await AppModel.shared.steam.openSteam("games")
+                await AppModel.shared.run("window.__sra.\(function)()")
+            }
+            return 0
+        }
+        if msg == UINT(WM_COMMAND), Int(wParam & 0xFFFF) == restartCommand {
+            Task { @MainActor in await AppModel.shared.steam.restartSteam() }
+            return 0
+        }
         if msg == taskbarCreated {
             addIcon(hwnd)
             return 0
@@ -112,6 +128,14 @@ enum Tray {
         let menu = CreatePopupMenu()
         status.withLock { $0 }.withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING | MF_GRAYED), 0, $0) }
         _ = AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil)
+        let state = steam.withLock { $0 }
+        // The dialogs live in Steam's library window; these also reach them when the buttons there are missing.
+        let items = state == .connected ? [("Add Games", addGamesCommand), ("Settings", settingsCommand)]
+            : state == .needsRestart ? [("Restart Steam (closes running games)", restartCommand)] : []
+        for (title, command) in items {
+            title.withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(command), $0) }
+        }
+        if !items.isEmpty { _ = AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil) }
         if let version = update.withLock({ $0?.version }) {
             "Update Now (\(version))".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(installCommand), $0) }
             "Update available: \(version)".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(updateCommand), $0) }

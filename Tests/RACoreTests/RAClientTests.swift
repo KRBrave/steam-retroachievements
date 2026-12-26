@@ -40,7 +40,7 @@ let creds = RACredentials(username: "Max Milyin", apiKey: "k&1")
 
 @Test func decodesRecentlyPlayedAndPlaytime() async throws {
     let t = FakeTransport { _ in (Data(#"[{"GameID":11332,"ConsoleID":12,"Title":"Final Fantasy Origins","LastPlayed":"2023-10-27 00:30:04","NumAchieved":38}]"#.utf8), 200) }
-    #expect(try await RAClient(credentials: creds, transport: t).recentlyPlayed(offset: 50) == [RARecentGame(gameId: 11332, lastPlayed: Date(timeIntervalSince1970: 1_698_366_604))])
+    #expect(try await RAClient(credentials: creds, transport: t).recentlyPlayed(offset: 50) == [RARecentGame(gameId: 11332, lastPlayed: Date(timeIntervalSince1970: 1_698_366_604), title: "Final Fantasy Origins", consoleId: 12, numAchieved: 38)])
     #expect(t.urls[0].path == "/API/API_GetUserRecentlyPlayedGames.php")
     #expect(t.urls[0].query?.contains("c=50&o=50&u=Max%20Milyin") == true)
     // Games RA has no last-played time for come with null, which mustn't sink the whole page.

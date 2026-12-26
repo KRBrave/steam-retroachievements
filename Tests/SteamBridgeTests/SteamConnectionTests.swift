@@ -1,6 +1,31 @@
 import Foundation
 import Testing
 @testable import SteamBridge
+#if canImport(JavaScriptCore)
+import JavaScriptCore
+
+// Steam's globals exist before Steam has started. Injecting then failed half-way ("appStore is not defined") or got in Steam's way.
+@Test func waitsUntilSteamHasStarted() throws {
+    let js = try #require(JSContext())
+    let state = { js.evaluateScript(SteamConnection.readiness)?.toObject() as? String }
+    js.evaluateScript("var window = this")
+    #expect(state() == nil)
+    js.evaluateScript("var webpackChunksteamui = []")
+    #expect(state() == "starting")
+    js.evaluateScript("var appStore = { m_mapApps: new Map(), m_bIsInitialized: false }, SteamUIStore = {}, g_PopupManager = {}, collectionStore = {}")
+    #expect(state() == "starting")
+    js.evaluateScript("var ready = false, App = { BFinishedInitStageOne: () => ready }")  // webpack builds
+    #expect(state() == "starting")
+    js.evaluateScript("ready = true")
+    #expect(state() == "starting")
+    js.evaluateScript("appStore.m_bIsInitialized = true")
+    #expect(state() == "webpack")
+    js.evaluateScript("ready = false; webpackChunksteamui = undefined; App = { BFinishedInitBeforeLogin: () => ready }")  // Vite builds
+    #expect(state() == "starting")
+    js.evaluateScript("ready = true")
+    #expect(state() == "vite")
+}
+#endif
 
 #if os(Windows)
 private final class Flag: @unchecked Sendable {
@@ -28,7 +53,7 @@ private final class Flag: @unchecked Sendable {
 @Test func markerEnsureAndRemove() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let m = DebugMarker(directory: dir)
+    let m = DebugMarker(directories: [dir])
     #expect(!m.exists())
     try m.ensure()
     #expect(m.exists())
@@ -36,6 +61,41 @@ private final class Flag: @unchecked Sendable {
     try m.remove()
     #expect(!m.exists())
 }
+
+// Linux can have several Steam installs, and only the one the user starts reads the marker.
+@Test func markerCoversEverySteamInstall() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let native = home.appendingPathComponent(".local/share/Steam"), flatpak = home.appendingPathComponent(".var/app/com.valvesoftware.Steam/.local/share/Steam")
+    for dir in [native, flatpak, home.appendingPathComponent(".steam")] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+    try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".steam/steam"), withDestinationURL: native)
+    let found = DebugMarker.linuxDirectories(home: home)
+    #expect(found.map { $0.resolvingSymlinksInPath().path } == [native, flatpak].map { $0.resolvingSymlinksInPath().path })
+    // One that can't be written doesn't keep the other from getting it.
+    let marker = DebugMarker(directories: [home.appendingPathComponent("missing"), flatpak])
+    #expect(throws: (any Error).self) { try marker.ensure() }
+    #expect(FileManager.default.fileExists(atPath: flatpak.appendingPathComponent(".cef-enable-remote-debugging").path))
+    #expect(DebugMarker.linuxDirectories(home: home.appendingPathComponent("nobody")).count == 1)
+}
+
+#if !os(Windows)
+// Nor does one that can't be cleaned up: a file can't be deleted from a folder that isn't writable.
+@Test(.enabled(if: geteuid() != 0, "root ignores file permissions"))
+func markerRemovalContinuesPastFailures() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("sra-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let flatpak = home.appendingPathComponent("flatpak")
+    try FileManager.default.createDirectory(at: flatpak, withIntermediateDirectories: true)
+    let locked = home.appendingPathComponent("locked")
+    try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+    let both = DebugMarker(directories: [locked, flatpak])
+    try both.ensure()
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+    #expect(throws: (any Error).self) { try both.remove() }
+    #expect(!FileManager.default.fileExists(atPath: flatpak.appendingPathComponent(".cef-enable-remote-debugging").path))
+}
+#endif
 
 @Test func picksSharedJSContext() throws {
     let json = #"""
@@ -56,6 +116,9 @@ private final class Flag: @unchecked Sendable {
     #expect(SteamConnection.decide(steamRunning: true, steamLaunched: t0 + 10, markerCreated: t0, portAnswered: false, now: t0 + 31) == .needsRestart)
     // Steam's port answering proves it's open with the switch on, even if the process check missed it.
     #expect(SteamConnection.decide(steamRunning: false, steamLaunched: nil, markerCreated: t0, portAnswered: true, now: t0) == .connecting)
+    // Restarting Steam fixes neither of these, so they don't ask for it.
+    #expect(SteamConnection.decide(steamRunning: true, steamLaunched: t0 + 10, markerCreated: t0, portAnswered: false, portTaken: true, now: t0 + 60) == .portTaken)
+    #expect(SteamConnection.decide(steamRunning: true, steamLaunched: t0 + 10, markerCreated: nil, portAnswered: false, now: t0 + 60) == .cannotSetUp)
 }
 
 #if os(Windows)

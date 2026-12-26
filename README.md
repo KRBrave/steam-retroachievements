@@ -30,7 +30,11 @@ You play your retro games through Steam, but their achievements live on a websit
 
 | Achievements page | Add Games |
 |---|---|
-| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the ROM folders and the games found in them](docs/screenshots/add-games.png) |
+| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the games found in a ROM folder, with a preview of how the picked one will look in Steam](docs/screenshots/add-games.png) |
+
+| Games you've played, not installed yet | Names and artwork |
+|---|---|
+| ![The page of a game without a ROM: Steam's Install button and the game's achievements](docs/screenshots/install-button.png) | ![Picking a cover for a game in Add Games, with its name, sort name, wide cover, hero, logo and icon also editable](docs/screenshots/edit-artwork.png) |
 
 | In-game menu: Achievements | In-game menu: Subsets |
 |---|---|
@@ -51,8 +55,9 @@ You play your retro games through Steam, but their achievements live on a websit
 - **RetroAchievements pages one click away**: click an achievement on the game page to open its page on retroachievements.org. In Big Picture (Steam Deck too), press **X** (□ on PlayStation) on an achievement or subset; it opens in Steam's own browser.
 - **Subsets** (Bonus, Time Attack…) are Steam achievement sets: each has its own progress bar and trophy on the achievements page, and the set filter shows one at a time. A subset counts toward your totals once you unlock something in it, so mastering the game alone still reads 100%.
 - **Leaderboards**: every RetroAchievements leaderboard for the game and its subsets, with your rank, your score and how you place (Top 12%). The game page lists your best placings; **View All Leaderboards** opens each board's standings with the top three, your neighbours and **Jump to My Rank**. In Big Picture and in Game Mode's in-game menu (the **Achievements** page), the boards sit above the achievements and the controller shows any board's standings, including the score to beat for the next place up. Beat your best while playing and Steam pops up a **New best** notification with your new rank.
-- **Add Games**: scan your ROM folders (add as many as you like, or **Browse…** for one), pick an emulator for each game, and add them all to Steam in one go, with library artwork from SteamGridDB.
-- **Choose artwork**: the best SteamGridDB match is picked by title, and a game it isn't sure about gets no artwork rather than the wrong one. **Choose artwork** (behind the (i) button) lets you search SteamGridDB and pick each cover, wide cover, hero, logo and icon yourself, or **Use All Best**.
+- **Add Games**: scan your ROM folders (add as many as you like, or **Browse…** for one), pick an emulator for each game, and add them all to Steam in one go. You see how each game will look in Steam before you add it.
+- **Your whole RetroAchievements library**: set **Show in library** to **All RetroAchievements games** in Add Games, and every game you've played on RetroAchievements shows in Steam, even without the ROM, with its achievements, leaderboards and activity. Games you don't have get Steam's **Install** button: click it, pick the ROM, and the game is ready to play.
+- **Names and artwork, your way**: change a game's name, sort name, cover, wide cover, hero, logo and icon, one by one, with images from SteamGridDB or your own files, before or after you add it. Turn on **Download artwork for games** in Settings and every game you add gets matching artwork by itself. It's off to start with, and images you've set yourself are never replaced.
 - **Knows your exact ROM**: it fingerprints ROMs with RetroAchievements' own code and warns you when a version won't unlock achievements.
 - Works with **RetroArch**, **DuckStation** (PS1), **PCSX2** (PS2), **PPSSPP** (PSP), **Dolphin** (GameCube/Wii), **Flycast** (Dreamcast) and **SkyEmu** (Game Boy family).
 - **Stays out of the way**: a menu bar app on macOS, a tray icon on Windows, a background program on Linux. Signing in and adding games happen inside Steam.
@@ -66,7 +71,7 @@ You play your retro games through Steam, but their achievements live on a websit
    - **macOS:** unzip `steam-retroachievements-macos.zip`, drag **Steam RetroAchievements** into your **Applications** folder and open it. If macOS says it can't check the app for malicious software, go to **System Settings > Privacy & Security**, click **Open Anyway**, then **Open**. You only do this once.
    - **Windows:** unzip `steam-retroachievements-windows.zip` and run `SteamRetroAchievements.exe`. It shows a trophy in the notification area (the tray); click it to see the status or quit. Keep all the files in the folder together. If SmartScreen warns, choose **More info → Run anyway** (the program isn't signed).
    - **Linux** (Steam Deck, Bazzite and other distributions): unpack `steam-retroachievements-linux.tar.gz` and open `steam-retroachievements`, by double-clicking it or from a terminal. Keep `inject.js` and `icon.png` next to it. On a Steam Deck, do this in Desktop Mode. It runs in the background with no window. The first run also adds **Steam RetroAchievements** to your app menu, so after that you can start it from there. To update, unpack the new version and open it the same way; it replaces the running copy.
-2. **Restart Steam** if asked. Steam only reads the developer switch when it starts. On macOS, the menu bar shows **Restart Steam to finish setup** with a button. On Windows the tray menu says so, on Linux a notification; quit Steam and open it again yourself. On a Steam Deck, going back to Game Mode restarts Steam.
+2. **Restart Steam** if asked. Steam only reads the developer switch when it starts. On macOS, the menu bar shows **Restart Steam to finish setup** with a button. On Windows the tray menu has a **Restart Steam** item. On Linux a notification says so; quit Steam and open it again yourself. On a Steam Deck, going back to Game Mode restarts Steam.
 3. When Steam connects, a **Steam RetroAchievements** dialog opens in Steam's library. Enter your RetroAchievements username and Web API key; the key is on [retroachievements.org/settings](https://retroachievements.org/settings?tab=applications). Click **Sign In**. Signing in also turns on **Open at login**: a login item on macOS, a systemd user service on Linux (it runs in Steam Deck's Game Mode too), a Run registry entry on Windows.
 4. **Sign in to RetroAchievements inside each emulator** you play with. The emulator is what unlocks achievements; this app only shows them.
 
@@ -83,8 +88,13 @@ Keep your ROMs in the `ROMs` folder in your home folder (`~/ROMs`), or EmuDeck's
 You can add games any of these ways:
 
 - **Add Games dialog:** click the **Add Games** button next to Steam's own "Add a Game" (or **Add Games…** in the macOS menu bar). It scans a folder (the one you scanned last, until you type another), using one subfolder per console (`snes`, `psx`, `gba`, …), picks an installed emulator for each game, and adds the games to Steam in one go.
-  - On Linux it finds emulators on your `PATH` (`retroarch`, `duckstation-qt`, `pcsx2-qt`, `PPSSPPSDL`, `dolphin-emu`, `flycast`, `SkyEmu`), Flathub installs, and AppImages in `~/Applications` (where EmuDeck puts them).
-  - On Windows it looks on your `PATH`, in `C:\RetroArch-Win64`, and in `Program Files` / `AppData\Local\Programs\<emulator>`.
+  - On Linux it finds emulators on your `PATH`, in `~/.local/bin`, `~/bin` and `/opt`, Flathub installs, and AppImages in `~/Applications` (where EmuDeck puts them), `~/AppImages`, `~/Downloads` or on the Desktop.
+  - On Windows it looks in `Program Files`, `AppData`, your user folder, folders like `D:\Emulators` or `D:\PCSX2`, EmuDeck, RetroBat, LaunchBox, Scoop, Steam's own RetroArch, and on your `PATH`. The program can have any of its usual names (`pcsx2.exe`, `pcsx2-qtx64-avx2.exe`, …).
+  - An emulator one of your Steam games already uses is found wherever it is. For any other place, click **Locate…** next to the emulator in Settings.
+- **Edit a game:** pick it in the list to see how it looks in Steam, then change its name or any image. **Wrong game?** looks for another match on SteamGridDB, **Use my own image…** takes a file of yours, and **Leave empty** keeps a place empty. Games already in Steam are in the same list, and **Get missing artwork for games in Steam** fills only what they don't have.
+- **Install button:** with **Show in library** set to **All RetroAchievements games** (in Add Games; it starts on **Installed only**), a game you've played but don't have in Steam shows an **Install** button. Click it and pick the ROM: the likely ones from your ROM folders come first, or use **Browse…** for any file. The app checks that it's the right game before adding it. If it isn't, you can still add it, but its achievements may not unlock.
+  - In Big Picture and Game Mode you pick from the ROM folders only; **Browse…** needs the desktop library.
+  - These games are there while the app is running, and nothing is saved to Steam until you install one. To hide one, remove it from its menu like any non-Steam game; setting **All RetroAchievements games** again brings the hidden ones back.
 - **Steam ROM Manager:** shortcuts it creates work as they are, including EmuDeck's, as long as they launch the emulator directly or through EmuDeck's launchers (`retroarch.sh`, `duckstation.sh`, `pcsx2-qt.sh`, …); other wrapper scripts aren't recognized. Launch Options like `gamemoderun %command%` or `mangohud %command%` are fine. On macOS, with Steam ROM Manager closed, `scripts/srm-parsers.py` sets it up with one parser per console, reading the same `~/ROMs/<console>` folders and pulling artwork from SteamGridDB. Re-run it after downloading new RetroArch cores.
 - **Steam's "Add a Non-Steam Game" (macOS):** pick the emulator app, then open the shortcut's **Properties**:
   - Set **Target** to `"/usr/bin/arch"`. Steam on macOS starts games as Intel apps, which can't load Apple Silicon cores; `arch -arm64` keeps the emulator native.
@@ -109,7 +119,10 @@ A shortcut with no ROM in its launch options just opens the emulator's menu, so 
 - **"RetroAchievements doesn't recognize this ROM version":** this exact ROM isn't one RetroAchievements supports, so the emulator won't unlock achievements for it.
 - **Subsets:** when a game has RetroAchievements subsets (Bonus, Time Attack…), the achievements panel shows an icon for each under "Subsets", and Steam's achievements page lists each as its own set. A subset you haven't started shows there as a bare heading and stays out of your totals; its icon opens it on RetroAchievements. Once you unlock something in it, it lists its achievements and counts like the game's own set.
 - **Wrong game:** in the desktop library, click the (i) button next to the heart, then **Wrong game?**, and pick the right one. The app remembers your choice.
-- **Panel gone after a Steam update:** restart Steam (macOS: **Restart Steam** in the menu bar). If it's still missing, Steam changed something inside and the app needs an update.
+- **Buttons or panel missing:** look at the status in the menu bar (macOS) or tray (Windows).
+  - **Connected to Steam**, but no buttons in the library: open **Add Games** or **Settings** from that same menu. After a Steam update, some parts can be missing until the app is updated.
+  - **Another program is using port 8080:** Steam needs that port. Close the other program (often a local web server), then restart Steam.
+  - **Can't write to Steam's folder:** the app couldn't create the file that turns on Steam's developer switch. Check that your user can write to Steam's install folder.
 - **Log file:** `~/Library/Logs/steam-retroachievements.log` on macOS, `~/.local/share/steam-retroachievements/steam-retroachievements.log` on Linux, `%LOCALAPPDATA%\steam-retroachievements\steam-retroachievements.log` on Windows. **Open Log** in the **RetroAchievements** dialog opens it.
 - **Reporting a problem:** click **Copy Diagnostics** in the **RetroAchievements** dialog and paste the result into your report. It has the app, system and Steam versions, whether you're signed in, the emulators found and the last 100 log lines, with your username, keys, URL query strings and home folder removed.
 
@@ -130,14 +143,14 @@ On macOS it then moves the app to the Trash; on Linux and Windows, delete the pr
 
 ## 🔒 How It Works and Privacy
 
-- The app turns on Steam's built-in developer switch: an empty file named `.cef-enable-remote-debugging` in Steam's install folder (inside Steam's app bundle on macOS, `~/.steam/steam` on Linux, the folder with `steam.exe` on Windows). With it, Steam opens port 8080 on this computer (`127.0.0.1` only) and lets local programs talk to its interface there, for as long as Steam runs.
+- The app turns on Steam's built-in developer switch: an empty file named `.cef-enable-remote-debugging` in Steam's install folder (inside Steam's app bundle on macOS, `~/.steam/steam` and any Flatpak or Snap install on Linux, the folder with `steam.exe` on Windows). With it, Steam opens port 8080 on this computer (`127.0.0.1` only) and lets local programs talk to its interface there, for as long as Steam runs.
 - By default the switch stays on after the app quits. To have the app remove it when it quits, turn off **Keep Steam's debug port on after quitting** in Settings, or choose **Quit and Close Steam's Debug Port** from the menu bar (macOS) or tray (Windows). Steam closes the port the next time it starts, and the app turns the switch back on (asking you to restart Steam) the next time it runs.
 - The app adds one small script to Steam's interface. The script draws the panel, and the app does everything else:
   - fingerprints your ROMs with RetroAchievements' own code (rcheevos)
   - talks to the RetroAchievements API
   - keeps your Web API key: in the macOS Keychain, on Linux in a file only your user account can read, or on Windows encrypted with your Windows account (DPAPI), so other users and other PCs can't read it. You type the key into a dialog inside Steam, so Steam's interface sees it once while you sign in.
 - The app itself opens no network ports (the one above is Steam's) and never changes anything in your Steam account. It only adds library shortcuts when you ask it to.
-- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, and to fetch artwork from SteamGridDB for games you add (it sends their titles). No tracking, no analytics.
+- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.
 
 ---
 

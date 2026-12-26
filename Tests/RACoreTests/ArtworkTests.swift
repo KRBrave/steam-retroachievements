@@ -54,8 +54,13 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
 
 @Test func noKeyMeansNoRequests() async throws {
     let fake = gridDB()
-    let art = try await SteamGridDB(key: "", transport: fake).art(title: "Chrono Trigger")
-    #expect(art.images.isEmpty && art.icon == nil)
+    let db = SteamGridDB(key: "", transport: fake)
+    await #expect(throws: SteamGridDBError.noKey) { try await db.art(title: "Chrono Trigger") }
+    await #expect(throws: SteamGridDBError.noKey) { try await db.art(gameId: 77) }
+    await #expect(throws: SteamGridDBError.noKey) { try await db.search("Chrono Trigger") }
+    // The page has to hear why.
+    let reply = await BridgeRouter(handler: artBridge(fake, key: "")).respond(to: #"{"id":1,"method":"artworkMatch","params":{"title":"x"}}"#)
+    #expect(reply?.contains("noKey") == true)
     #expect(fake.urls.isEmpty)
 }
 
@@ -113,7 +118,7 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
     let dir = tempDir()
     let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in },
                                 folderFile: dir.appendingPathComponent("folder.txt"), artwork: SteamGridDB(key: secret, transport: gridDB()))
-    let out = try await handler.handle(method: "artwork", params: Data(#"{"title":"Chrono Trigger","appid":123}"#.utf8))
+    let out = try await handler.handle(method: "autoArtwork", params: Data(#"{"title":"Chrono Trigger","appid":123}"#.utf8))
     #expect(!String(decoding: out, as: UTF8.self).contains(secret))
     let json = try #require(JSONSerialization.jsonObject(with: out) as? [String: Any])
     #expect((json["images"] as? [Any])?.count == 4)
@@ -250,4 +255,67 @@ private final class Naps: @unchecked Sendable {
     #expect(hits[0]["year"] as? Int == 1995)
     let options = try await call("artworkOptions", #"{"gameId":77,"kind":"grid"}"#)
     #expect(options.count == 1 && options[0]["thumb"] as? String == "\(cdn)/t/a.jpg" && options[0]["author"] as? String == "bob")
+}
+
+private func artBridge(_ fake: FakeTransport, key: String = secret, file: URL = tempDir().appendingPathComponent("folder.txt"), chosen: String? = nil) -> BridgeHandler {
+    BridgeHandler(services: { nil }, actions: BridgeActions(chooseFile: { chosen }), push: { _ in }, folderFile: file, artwork: SteamGridDB(key: key, transport: fake))
+}
+
+private func object(_ h: BridgeHandler, _ method: String, _ params: String) async throws -> [String: Any] {
+    try #require(JSONSerialization.jsonObject(with: try await h.handle(method: method, params: Data(params.utf8))) as? [String: Any])
+}
+
+// What a game will look like, before it's added: the game it was taken for and the first image of each kind.
+@Test func matchShowsTheGameAndItsBestImages() async throws {
+    let fake = gridDB(override: ["/logos/game/77": reply("")]), handler = artBridge(fake)
+    let r = try await object(handler, "artworkMatch", #"{"title":"Chrono Trigger (USA)"}"#)
+    #expect((r["game"] as? [String: Any])?["name"] as? String == "Chrono Trigger")
+    let images = try #require(r["images"] as? [String: [String: Any]])
+    #expect(Set(images.keys) == ["grid", "wide", "hero", "icon"])
+    #expect(images["grid"]?["url"] as? String == "\(cdn)/p.png")
+    #expect(!fake.urls.contains { $0.absoluteString.hasPrefix(cdn) })  // addresses only: the page shows small versions
+    let asked = fake.urls.count
+    _ = try await object(handler, "artworkMatch", #"{"title":"Chrono Trigger"}"#)
+    #expect(fake.urls.count == asked)  // remembered, so opening the list again asks nothing
+    // Another game picked by hand: no search.
+    let picked = try await object(handler, "artworkMatch", #"{"title":"x","gameId":77}"#)
+    #expect((picked["images"] as? [String: Any])?.count == 4)
+    #expect(!fake.urls.contains { $0.absoluteString.contains("autocomplete/x") })
+}
+
+// "Not found" and "couldn't look" are different things to a user.
+@Test func matchTellsNotFoundFromFailure() async throws {
+    let none = try await object(artBridge(gridDB(override: ["/search/": reply("")])), "artworkMatch", #"{"title":"Nothing"}"#)
+    #expect(none["game"] == nil && (none["images"] as? [String: Any])?.isEmpty == true)
+    await #expect(throws: SteamGridDBError.noKey) { try await artBridge(gridDB(), key: "").handle(method: "artworkMatch", params: Data(#"{"title":"Chrono Trigger"}"#.utf8)) }
+    let garbled = artBridge(gridDB(override: ["/search/": (Data("<html>".utf8), 200)]))
+    await #expect(throws: RAError.decoding) { try await garbled.handle(method: "artworkMatch", params: Data(#"{"title":"Chrono Trigger"}"#.utf8)) }
+}
+
+@Test func autoArtworkFetchesOnlyTheKindsAsked() async throws {
+    let fake = gridDB()
+    let r = try await object(artBridge(fake), "autoArtwork", #"{"appid":9,"gameId":77,"kinds":["grid","icon"]}"#)
+    #expect((r["images"] as? [[String: Any]])?.map { $0["assetType"] as? Int } == [0])
+    #expect((r["iconPath"] as? String)?.hasSuffix("icons/9.png") == true && r["icon"] as? String == Data("icon.png".utf8).base64EncodedString())
+    #expect(!fake.urls.contains { $0.absoluteString.contains("/heroes/") })
+}
+
+@Test func ownImagesAreCheckedBeforeUse() async throws {
+    let dir = tempDir(), png = dir.appendingPathComponent("Mine.PNG"), jpg = dir.appendingPathComponent("photo.png"), text = dir.appendingPathComponent("notes.png")
+    try Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1]).write(to: png)
+    try Data([0xFF, 0xD8, 0xFF, 0xE0]).write(to: jpg)
+    try Data("hello".utf8).write(to: text)
+    func choose(_ file: String?, _ kind: String) async throws -> [String: Any] { try await object(artBridge(gridDB(), chosen: file), "chooseArtworkFile", #"{"kind":"\#(kind)"}"#) }
+    let ok = try await choose(png.path, "logo")
+    #expect(ok["ext"] as? String == "png" && ok["name"] as? String == "Mine.PNG" && (ok["data"] as? String)?.isEmpty == false && ok["error"] == nil)
+    #expect(try await choose(jpg.path, "grid")["ext"] as? String == "jpg")  // by what's in the file, not its name
+    #expect(try await choose(jpg.path, "icon")["error"] as? String != nil)  // Steam reads icons as PNG
+    #expect(try await choose(text.path, "grid")["error"] as? String != nil)
+    #expect(try await choose(nil, "grid").isEmpty)  // cancelled
+    let big = dir.appendingPathComponent("big.png"), link = dir.appendingPathComponent("link.png")
+    try (Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) + Data(count: SteamGridDB.maxImageBytes)).write(to: big)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: big)
+    #expect((try await choose(link.path, "grid")["error"] as? String)?.contains("20 MB") == true)
+    let saved = try await object(artBridge(gridDB()), "saveArtworkIcon", #"{"appid":9,"data":"\#(ok["data"] as! String)"}"#)
+    #expect(try Data(contentsOf: URL(fileURLWithPath: try #require(saved["iconPath"] as? String))) == Data(contentsOf: png))
 }

@@ -12,6 +12,23 @@ public struct ArtworkImage: Encodable, Equatable, Sendable {
     public var ext, data: String
 }
 
+/// SteamGridDB's best image URL per Steam library slot, without downloading images.
+public struct ArtworkURLs: Codable, Equatable, Sendable {
+    public var grid, wide, hero, logo: String?
+    public init(grid: String? = nil, wide: String? = nil, hero: String? = nil, logo: String? = nil) {
+        self.grid = grid; self.wide = wide; self.hero = hero; self.logo = logo
+    }
+}
+
+/// This build was made without a SteamGridDB key, so it can't look anything up.
+enum SteamGridDBError: Error { case noKey }
+
+/// What a game will look like: the SteamGridDB game its title was taken for, and the first image of each kind.
+struct ArtworkMatch: Codable, Equatable, Sendable {
+    var game: SteamGridDB.Match?
+    var images: [String: SteamGridDB.Option]
+}
+
 /// Library artwork from SteamGridDB. The key stays here: it goes only in the API's Authorization header, never in a URL or to Steam's page.
 public struct SteamGridDB: Sendable {
     static let api = "https://www.steamgriddb.com/api/v2"
@@ -50,9 +67,9 @@ public struct SteamGridDB: Sendable {
     }
 
     /// A search hit for the "Choose artwork" dialog.
-    public struct Match: Encodable, Equatable, Sendable { public var id: Int; public var name: String; public var year: Int?; public var verified: Bool }
+    public struct Match: Codable, Equatable, Sendable { public var id: Int; public var name: String; public var year: Int?; public var verified: Bool }
     /// One image the dialog can offer.
-    public struct Option: Encodable, Equatable, Sendable { public var url, thumb: String; public var width, height: Int?; public var style, author: String? }
+    public struct Option: Codable, Equatable, Sendable { public var url, thumb: String; public var width, height: Int?; public var style, author: String? }
 
     // MARK: matching
 
@@ -107,33 +124,59 @@ public struct SteamGridDB: Sendable {
     private func hits(_ term: String) async throws -> [Game] {
         var pathSafe = CharacterSet.urlPathAllowed
         pathSafe.remove(charactersIn: "/+")
-        guard !key.isEmpty, let escaped = term.addingPercentEncoding(withAllowedCharacters: pathSafe) else { return [] }
+        guard let escaped = term.addingPercentEncoding(withAllowedCharacters: pathSafe) else { return [] }
         return try await list("/search/autocomplete/\(escaped)")
     }
 
     /// Every hit for what the user typed, best first.
     public func search(_ query: String) async throws -> [Match] {
         let term = Self.clean(query)
-        return Self.ranked(term, try await hits(term)).map { g, _ in
-            Match(id: g.id, name: g.name, year: g.release_date.map { Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: Date(timeIntervalSince1970: $0)).year! }, verified: g.verified == true)
+        return Self.ranked(term, try await hits(term)).map { Self.match($0.game) }
+    }
+
+    private static func match(_ g: Game) -> Match {
+        Match(id: g.id, name: g.name, year: g.release_date.map { Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: Date(timeIntervalSince1970: $0)).year! }, verified: g.verified == true)
+    }
+
+    private func bestGame(title: String) async throws -> Match? {
+        for term in Self.searchTerms(title) {
+            if let best = Self.ranked(term, try await hits(term)).first, best.score >= Self.minScore { return Self.match(best.game) }
         }
+        return nil
+    }
+
+    /// The game for a title (or the one picked by hand) and its first image of each kind, fetched together, without downloading any.
+    func match(title: String, gameId: Int? = nil) async throws -> ArtworkMatch {
+        let game = gameId == nil ? try await bestGame(title: title) : nil
+        guard let id = gameId ?? game?.id else { return ArtworkMatch(game: nil, images: [:]) }
+        let images = try await withThrowingTaskGroup(of: (String, Option?).self) { group in
+            for kind in Self.kinds { group.addTask { (kind.name, try await options(gameId: id, kind: kind.name).first) } }
+            return try await group.reduce(into: [String: Option]()) { all, found in all[found.0] = found.1 }
+        }
+        return ArtworkMatch(game: game, images: images)
     }
 
     // MARK: images
 
-    /// Empty when the build has no key or SteamGridDB has no convincing match; any kind it lacks is left out.
-    /// Throws what should stop further requests: a rate limit, a rejected key, no network.
-    public func art(title: String) async throws -> (images: [ArtworkImage], icon: Data?) {
-        for term in Self.searchTerms(title) {
-            if let best = Self.ranked(term, try await hits(term)).first, best.score >= Self.minScore { return try await art(gameId: best.game.id) }
-        }
-        return ([], nil)
+    /// Empty when SteamGridDB has no convincing match; any kind it lacks is left out.
+    /// Throws what should stop further requests: no key, a rate limit, a rejected key, no network.
+    func art(title: String, kinds: Set<String>? = nil) async throws -> (images: [ArtworkImage], icon: Data?) {
+        guard let id = try await bestGame(title: title)?.id else { return ([], nil) }
+        return try await art(gameId: id, kinds: kinds)
     }
 
-    public func art(gameId: Int) async throws -> (images: [ArtworkImage], icon: Data?) {
+    /// The first image URL for each of the 4 library slots (grid, wide, hero, logo), without downloading images.
+    public func artURLs(title: String) async throws -> ArtworkURLs {
+        guard !key.isEmpty else { return ArtworkURLs() }
+        let found = try await match(title: title).images.mapValues(\.url)
+        return ArtworkURLs(grid: found["grid"], wide: found["wide"], hero: found["hero"], logo: found["logo"])
+    }
+
+    /// `kinds`: only these; nil for all.
+    func art(gameId: Int, kinds: Set<String>? = nil) async throws -> (images: [ArtworkImage], icon: Data?) {
         // All kinds at once: one after another took 10 round trips per game.
         let found = try await withThrowingTaskGroup(of: (Int, URL, Data)?.self) { group in
-            for (i, kind) in Self.kinds.enumerated() {
+            for (i, kind) in Self.kinds.enumerated() where kinds?.contains(kind.name) != false {
                 group.addTask {
                     let found: [Art] = try await list("/\(kind.path)/game/\(gameId)?\(kind.query)")
                     for url in found.lazy.compactMap({ Self.imageURL($0.url) }).prefix(Self.triesPerKind) {
@@ -154,7 +197,7 @@ public struct SteamGridDB: Sendable {
 
     /// The images SteamGridDB has for a game, best rated first.
     public func options(gameId: Int, kind: String) async throws -> [Option] {
-        guard !key.isEmpty, let k = Self.kinds.first(where: { $0.name == kind }) else { return [] }
+        guard let k = Self.kinds.first(where: { $0.name == kind }) else { return [] }
         let found: [Art] = try await list("/\(k.path)/game/\(gameId)?\(k.query)")
         return found.compactMap { a in
             guard let url = Self.imageURL(a.url) else { return nil }
@@ -176,6 +219,7 @@ public struct SteamGridDB: Sendable {
 
     /// Retries a rate limit or server error twice, waiting what Retry-After says (at most 10 s).
     private func list<T: Decodable>(_ path: String) async throws -> [T] {
+        guard !key.isEmpty else { throw SteamGridDBError.noKey }
         guard let url = URL(string: Self.api + path) else { return [] }
         var attempt = 0
         while true {
@@ -189,13 +233,21 @@ public struct SteamGridDB: Sendable {
             }
             if r.status == 404 { return [] }
             guard (200..<300).contains(r.status) else { throw RAError.http(r.status) }
-            return (try? JSONDecoder().decode(Reply<T>.self, from: r.data))?.data ?? []
+            // Not an answer this app understands: a failure to show, not "no images".
+            guard let reply = try? JSONDecoder().decode(Reply<T>.self, from: r.data) else { throw RAError.decoding }
+            return reply.data ?? []
         }
     }
 
     private func download(_ url: URL) async -> Data? {
         guard let (data, status) = try? await transport.get(url), status == 200, data.count <= Self.maxImageBytes else { return nil }
         return data
+    }
+
+    /// "png" or "jpg" by what's in the file, whatever its name says; nil for anything else.
+    static func imageType(_ data: Data) -> String? {
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+        return data.starts(with: [0xFF, 0xD8, 0xFF]) ? "jpg" : nil
     }
 
     static func secureURL(_ s: String) -> URL? {

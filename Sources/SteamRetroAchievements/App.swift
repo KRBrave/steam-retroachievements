@@ -18,7 +18,7 @@ struct SteamRetroAchievementsApp: App {
         MenuBarExtra {
             MenuContent(model: model)
         } label: {
-            Image(systemName: model.credentials == nil || model.steamState == .needsRestart ? "exclamationmark.triangle" : "trophy")
+            Image(systemName: model.credentials == nil || [.needsRestart, .portTaken, .cannotSetUp].contains(model.steamState) ? "exclamationmark.triangle" : "trophy")
         }
     }
 }
