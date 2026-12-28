@@ -66,6 +66,8 @@ private func serve(_ messages: [String]) throws -> URL {
         return first
     }
     #expect(received?.map(\.utf8.count) == messages.map(\.utf8.count))
-    #expect(received == messages)
+    // Compared outside #expect: a failure would print the messages, and 5 MB of text stalls GitHub's log.
+    let same = received == messages
+    #expect(same)
 }
 #endif
