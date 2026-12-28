@@ -2569,7 +2569,8 @@
   // with the subsets as achievement sets. The URL fragment marks hardcore unlocks for CSS_TEXT's gold frame; Steam has no field for it.
   const seeded = new Map();  // appid → { payload, entries: [[queryKey, data]] }
   const seedOf = (appid, p, steamid) => {
-    const sets = setsOf(p), rows = sets.flatMap((sp) => sp.achievements), key = ["achievements", appid];
+    // Only the sets that count: with anything unlocked, Steam adds every listed set's locked achievements to the total.
+    const sets = counted(p), rows = sets.flatMap((sp) => sp.achievements), key = ["achievements", appid];
     const icon = (r, locked) => r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png") + (!locked && r.unlocked && r.hardcore ? "#hardcore" : "");
     const schema = { appid, language: "english", schema_hash: 1, schema_version: 1, groups: sets.map((sp, g) => ({
         id: g, name: g ? `${subsetName(sp)} subset` : "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: g,
@@ -2580,10 +2581,9 @@
       [[...key, "globalpercentages"], { percentages: Object.fromEntries(rows.map((r) => [r.id, r.rarity ?? 0])) }],
       [[...key, "user_achievements", steamid], { appid, steamid, schema_hash: 1,
         achievements: Object.fromEntries(rows.map((r) => [r.id, { internal_key: r.id, unlocked: r.unlocked, unlock_time: r.unlockedAt ?? 0, progress: 0 }])),
-        // is_achievable: whether the set counts. Steam shows one that doesn't as a bare heading, without its locked achievements.
         groups: Object.fromEntries(sets.map((sp, g) => {
           const done = earnedIn(sp), complete = done > 0 && done === sp.achievements.length;
-          return [g, { groupid: g, is_achievable: g === 0 || done > 0, completed_achievements: done, is_completed: complete,
+          return [g, { groupid: g, is_achievable: true, completed_achievements: done, is_completed: complete,
             time_completed: complete ? Math.max(...sp.achievements.map((r) => r.unlockedAt ?? 0)) : 0 }];
         })) }],
     ];
