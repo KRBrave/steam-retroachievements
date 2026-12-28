@@ -365,6 +365,8 @@
   img[src$="#hardcore"] { outline: 2px solid #e5b143; outline-offset: -2px; }
   /* Steam's own menu classes draw the rest; it sits inside the tab, so it has to cover the window itself. */
   .sra-menu[data-sra] { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.7); }
+  .sra-menu-row { display: flex; justify-content: space-between; gap: 24px; min-width: 320px; box-sizing: border-box; }
+  .sra-menu-note { padding: 10px 14px 6px; color: #8b929a; font-size: 13px; }
   .sra-missable { display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 2px; background: rgba(229, 181, 13, 0.18); color: #e5b50d; font-size: 11px; line-height: 16px; }
   :has(> .sra-missable-mark) { position: relative; }
   /* Add Games and the shortcut editor share the same preview. */
@@ -520,6 +522,50 @@
   .sra-small .sra-primary { margin-left: auto; min-width: 138px; }
   .sra-small .sra-footer .sra-link { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
   .sra-missable-mark { position: absolute; top: 0; right: 0; width: 14px; height: 14px; border-radius: 0 0 0 3px; background: #e5b50d; color: #000; font-size: 11px; font-weight: 700; line-height: 14px; text-align: center; }
+  /* Activity cards and the link bar: Steam's own look (its values, docs/steam-internals.md Q24), with class names of ours so both of its bundles get it. */
+  .sra-news { position: relative; margin-top: 14px; box-sizing: border-box; border: 1px solid transparent; border-image: url(https://steamloopback.host/images/glassborder_01.png) 7 / 1px stretch; box-shadow: 0 0 12px #00000025;
+    background: radial-gradient(100% 80% at 64% 95%, #6b737f4d 0%, #3e465080 20%, #24282f80 100%); color: #929799; font-size: 13px; line-height: 18px; cursor: pointer; }
+  .sra-news:first-child { margin-top: 0; }
+  .sra-column:last-child:has(> .sra-news) { padding-bottom: 28px; }  /* Big Picture: the room Steam leaves before the next day */
+  .sra-news:is(:hover, :focus) { background: radial-gradient(100% 80% at 64% 95%, #99aecc4d 0%, #7d96b821 40%, #5368681a 100%); }
+  .sra-news:is(:hover, :focus) .sra-news-title { color: #fff; }
+  .sra-news:not(.sra-item):focus { outline: none; } .sra-news:not(.sra-item):focus-visible { outline: 2px solid rgba(255, 255, 255, 0.6); }
+  .sra-news-in { position: relative; display: flex; overflow: hidden; padding: 12px; }
+  .sra-news-kind { font-size: 13px; text-transform: uppercase; }
+  .sra-news-title { color: #ccc; font-size: 18px; font-weight: 300; line-height: 24px; transition: color 0.2s ease-out; }
+  .sra-news-text { padding-top: 10px; max-width: 600px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .sra-news-main { flex: 1; min-width: 0; }
+  .sra-news-pic { flex: none; width: 274px; height: 154px; margin-right: 16px; }
+  .sra-news-pic img { display: block; }
+  .sra-news-badges { display: flex; flex-wrap: wrap; gap: 8px; align-content: center; justify-content: center; background: radial-gradient(120% 120% at 50% 0, #4a566880, #1b2028cc); }
+  .sra-news-badges img { width: 64px; height: 64px; box-shadow: 0 2px 8px #0008; }
+  .sra-news-badges img:only-child { width: 112px; height: 112px; }
+  .sra-news-icon { flex: none; width: 54px; height: 54px; margin: -4px 12px -2px -4px; color: #86878a; }
+  .sra-news.sra-major { background: linear-gradient(90deg, #199fff80 0%, #135787 50%, #199fff81 100%); border-image: linear-gradient(90deg, #199fff 0%, #199fff80 18px, #135787 50%, #199fff81 100%) 7 / 1px; box-shadow: 0 0 12px #000000ac; }
+  .sra-major::before { content: ""; position: absolute; top: -1px; bottom: -1px; left: -23px; width: 22px; background: linear-gradient(90deg, #199fff00 0%, #199fff40 18px, #199fff 18px 22px); }
+  .sra-major .sra-news-in { padding: 0; }
+  .sra-major .sra-news-blur { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(32px) brightness(0.6) saturate(0) opacity(0.6); }
+  .sra-major .sra-news-pic { position: relative; width: 30%; min-width: 305px; max-width: 375px; height: auto; aspect-ratio: 16 / 9; margin-right: 4px; }
+  .sra-major .sra-news-pic img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 100%; image-rendering: pixelated; }
+  .sra-release .sra-news-pic img { object-position: 50% 12%; }
+  .sra-major .sra-news-main { position: relative; margin-top: 8px; padding: 12px; }
+  .sra-major .sra-news-kind { color: #289cff; font-size: 16px; font-weight: 500; line-height: 22px; }
+  .sra-major .sra-news-text { color: #92a3b7; }
+  .sra-feed-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; color: #8b929a; font-size: 13px; line-height: 19px; cursor: pointer; }
+  .sra-feed-row + .sra-feed-row { border-top: 1px solid #ffffff0d; }
+  .sra-feed-row:not(.sra-item):hover { background: #ffffff0a; }
+  .sra-feed-row svg { width: 32px; height: 32px; flex: none; }
+  .sra-feed-row strong { display: block; color: #dcdedf; font-size: 14px; font-weight: 400; }
+  .sra-feed-score { margin-left: auto; color: #dcdedf; font-size: 18px; font-weight: 300; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sra-quote { color: #acb2b8; white-space: pre-line; overflow-wrap: anywhere; } .sra-quote span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .sra-feed-end { display: flex; align-items: center; margin-top: 34px; color: #8c9193; font-size: 13px; }
+  .sra-feed-end::before, .sra-feed-end::after { content: ""; flex: 1; height: 2px; background: #ffffff0d; } .sra-feed-end span { padding: 4px 20px; }
+  .sra-feed-more { display: flex; justify-content: flex-end; margin-top: 8px; } .sra-feed-more .sra-solid { margin: 0; }
+  .sra-links { display: flex; flex-wrap: wrap; margin: 0 20px; padding: 4px 10px 2px; background: radial-gradient(100% 80% at 64% 95%, #6c77861a 40%, #5368681a 100%); font-size: 13px; }
+  .sra-links > div { margin: 4px 44px 4px 0; padding: 2px 12px 4px; border-radius: 2px; color: #ffffff52; white-space: nowrap; cursor: pointer; transition: background-color 0.2s, color 0.2s; }
+  .sra-links > div:is(:hover, :focus-visible) { background: #6571805b; color: #fff; outline: none; }
+  .sra-solid { flex: none; margin-inline-end: 8px; padding: 10px 24px; border-radius: 2px; background: #3d4450; color: #fff; font-size: 16px; line-height: 22px; white-space: nowrap; cursor: pointer; }
+  .sra-solid:is(:hover, :focus) { background: #fff; color: #0e141b; } .sra-solid.sra-item:focus { outline: none; }
   /* Leaderboards: Steam's dark panels, its blue for you, RetroAchievements' gold, silver and bronze for the top three. */
   .sra-lb-kind { display: inline-flex; flex: none; width: 32px; height: 32px; border-radius: 3px; align-items: center; justify-content: center; background: rgba(103, 193, 245, 0.12); color: #67c1f5; }
   .sra-lb-kind svg { width: 18px; height: 18px; }
@@ -749,7 +795,7 @@
           // X (□ on PlayStation) opens the item's RetroAchievements page, when it has one.
           if (item.sraURL) item.addEventListener("vgp_onbuttondown", (e) => { if (e.detail?.button === BTN.SECONDARY) { handled(e); openRA(item.sraURL); } });
           return (item.sraNode = add(groupNode, item, { focusable: true,
-            actionDescriptionMap: item.sraURL ? { ...actions, [BTN.SECONDARY]: "View on RetroAchievements" } : actions }));
+            actionDescriptionMap: { ...actions, ...item.sraActions, ...(item.sraURL && { [BTN.SECONDARY]: "View on RetroAchievements" }) } }));
         });
       });
     } catch (e) { log("error", `controller focus unavailable: ${e?.message ?? e}`); return []; }
@@ -913,8 +959,9 @@
     if (!doc || !current) return;
     current.payload = payload;
     feedSteam(current.appid, payload);
-    if (payload.game) ensureLeaderboards(payload);
+    if (payload.game) { ensureLeaderboards(payload); ensureCommunity(payload); }
     const refocus = current.bpm && current.tab === bpmTab(doc) ? [...doc.querySelectorAll("[data-sra-panel] .sra-item")].indexOf(doc.activeElement) : -1;
+    const focusKey = doc.activeElement?.sraKey ?? doc.activeElement?.sraURL;  // what it shows: entries that arrive later move its place
     removePanel();
     current.nodes = [];
     if (payload.state === "hidden") return;
@@ -925,12 +972,14 @@
       // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section and details under YOUR STUFF.
       const tab = bpmTab(doc), p = payload, S = steamUI.classes("SeekTarget", "SpotlightLeftColumn").SeekTarget;
       const nodes = (tab === 0 ? [p.game ? activitySection(doc, p) : messageSection(doc, p)]
-        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), current.lb?.sets?.length && bpmLeaderboards(doc, current.lb.sets), p.game && detailsSection(doc, p)] : []).filter(Boolean);
-      ((S && host.querySelector(sel(S))) ?? host).prepend(...nodes);
+        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), current.lb?.sets?.length && bpmLeaderboards(doc, current.lb.sets), p.game && detailsSection(doc, p)]
+        : tab === 3 ? [p.game && bpmLinks(doc, p)] : []).filter(Boolean);
+      // GAME INFO: under the game's box art, where a Steam game has its links.
+      ((S && host.querySelector(sel(S))) ?? host)[tab === 3 ? "append" : "prepend"](...nodes);
       current.nodes.push(...nodes);
       current.tab = tab;
       const items = nodes.flatMap((n) => registerNav(doc, n, navCleanups, n.querySelector(".sra-lb-card") ? { [BTN.OK]: "View Leaderboard" } : undefined));
-      if (refocus >= 0) takeFocus(items[refocus]);  // the update rebuilt the item that had focus
+      if (refocus >= 0) takeFocus((focusKey && items.find((n) => focusKey === (n.m_element?.sraKey ?? n.m_element?.sraURL))) || items[refocus]);  // the update rebuilt the item that had focus
       return;
     }
 
@@ -945,9 +994,10 @@
       const box = notice?.closest("." + CSS.escape(c(K.details(), "AppDetailsSection").split(" ")[0]));
       if (box) { box.style.display = "none"; box.setAttribute("data-sra-hid", ""); }
       const activity = activitySection(doc, p);
-      if (activity) { left.prepend(activity); current.nodes.push(activity); }
+      left.prepend(activity);
+      current.nodes.push(activity);
     }
-    if (p.game) current.nodes.push(...gameInfo(doc, p));
+    if (p.game) { const info = gameInfo(doc, p); current.nodes.push(...info, ...linkBar(doc, p, info[0])); }
   };
 
   // ---------------------------------------------------------------- Big Picture (Steam's own game-page markup: docs/steam-internals.md Q14)
@@ -1004,35 +1054,151 @@
       el(doc, "div", { class: c(D, "Body") + " " + c(A, "BodyStopJiggle", "BasicAppDetailsAchievementsSectionBody") }, parts));
   };
 
-  // "<you> achieved" events, one per day with unlocks, newest first, in Steam's activity feed markup:
-  // Big Picture's ACTIVITY tab (each event a focusable carousel) or the desktop page's left column (a plain grid).
+  // ---------------------------------------------------------------- activity feed
+  // What the feed may show, picked in the settings (or, in Big Picture, from the menu under the feed). It starts with the user
+  // and the game; other players, comments and site news are there to switch on.
+  const ACTIVITY_KEY = "sra-activity";
+  const ACTIVITY_PARTS = [
+    ["mine", "Your achievements", "What you unlock, and the games you beat or master."],
+    ["scores", "Your leaderboard scores", "Your best score on each of the game's leaderboards."],
+    ["game", "Game news", "New achievement sets, achievements added later, and the game's release."],
+    ["masters", "Players who mastered the game", "The latest three."],
+    ["comments", "Comments", "The latest three from the game's page. They can contain spoilers."],
+    ["news", "RetroAchievements news", "The latest three posts from the site, on every game."],
+  ];
+  const activity = { mine: true, scores: true, game: true, masters: false, comments: false, news: false, ...stored(ACTIVITY_KEY) };
+  const setActivity = (part, on) => {
+    activity[part] = on;
+    localStorage.setItem(ACTIVITY_KEY, JSON.stringify(activity));
+    if (current?.payload) render(current.payload);
+  };
+
+  // Other players and site news: once per game page, and again when another part is switched on. The feed never waits for them.
+  const ensureCommunity = (p) => {
+    if (current.community?.gameId !== p.game.id) current.community = null;  // "Wrong game?" picked another one
+    const want = { masters: activity.masters, comments: activity.comments, news: activity.news }, key = `${p.game.id}:${JSON.stringify(want)}`;
+    if (current.community?.key === key || !Object.values(want).includes(true)) return;
+    const page = current, community = page.community = { key, gameId: p.game.id, data: page.community?.data };
+    call("activity", { gameId: p.game.id, ...want }, 60000).then(safe((data) => {
+      if (current !== page || page.community !== community) return;
+      community.data = data;
+      if (page.payload) render(page.payload);
+    }), (e) => log("error", `activity: ${e?.message ?? e}`));
+  };
+
+  const RA = "https://retroachievements.org";
+  const NEWS_SVG = '<svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M7 7h18v4h4v15a3 3 0 0 1-3 3H10a3 3 0 0 1-3-3zm3 4v4h12v-4zm0 6.5v2h12v-2zm0 4.5v2h8v-2zm15-8V26a1 1 0 0 0 2 0V14z"/></svg>';
+  // Something in the feed or the links that opens a page. Big Picture's controller focuses it; the desktop uses the mouse or Tab.
+  const pressable = (doc, className, open, key, ...children) => {
+    const bpm = current.bpm;
+    return Object.assign(el(doc, "div", { class: `${className} Panel${bpm ? " Focusable sra-item" : ""}`, role: "link", tabindex: "0", onclick: open,
+      ...(bpm ? { onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) } : { onkeydown: (e) => { if (e.key === "Enter") open(); } }) }, ...children),
+    { sraKey: key, sraActions: { [BTN.OK]: "View on RetroAchievements" } });
+  };
+
+  // Steam's activity feed, day by day, newest first: Big Picture's ACTIVITY tab or the desktop page's left column. The markup is Steam's
+  // for what people did (each a focusable carousel in Big Picture, a plain grid on the desktop); the news cards are drawn like Steam's.
   const activitySection = (doc, p) => {
-    const unlocked = p.achievements.filter((r) => r.unlocked);
-    if (!unlocked.length) return null;
     const ACT = steamUI.classes("AppActivityDay", "EventHeadline"), F = steamUI.classes("ActivityFeedContainer", "Rollup", "FetchMoreContainer");
     const AV = steamUI.classes("avatarHolder", "avatarStatus", "avatarFrame"), N = steamUI.classes("playerName", "statusAndName");
-    const A = K.ach(), I = K.icon(), me = window.friendStore?.m_FriendsUIFriendStore?.self?.persona, open = openPage;
-    const days = [];
-    for (const r of unlocked) { const last = days.at(-1); last && last.day === r.unlockedDay ? last.rows.push(r) : days.push({ day: r.unlockedDay, rows: [r] }); }
+    const A = K.ach(), I = K.icon(), persona = window.friendStore?.m_FriendsUIFriendStore?.self?.persona, bpm = current.bpm;
+    const me = { name: persona?.m_strPlayerName ?? "You", avatar: persona?.avatar_url_full, state: "online" };
+    const them = (x) => ({ name: x.user, avatar: x.avatarURL, state: "offline" });
+    const inColumn = (node) => bpm ? el(doc, "div", { class: "sra-column" }, node) : node;
+
     // Big Picture: A opens the achievements page and X the achievement's web page; a desktop click opens the web page.
-    const item = (r) => Object.assign(el(doc, "div", { class: c(ACT, "PrimaryAchievement") + " " + c(A, "Achieved", "Featured") + (current.bpm ? " Panel Focusable sra-item" : " Panel sra-stat"),
-        tabindex: current.bpm ? "0" : undefined, onclick: current.bpm ? open : () => openRA(achievementURL(r)), onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) },
+    const item = (r, url, open) => Object.assign(el(doc, "div", { class: c(ACT, "PrimaryAchievement") + " " + c(A, "Achieved", "Featured") + (bpm ? " Panel Focusable sra-item" : " Panel sra-stat"),
+        tabindex: bpm ? "0" : undefined, onclick: bpm && open ? open : () => openRA(url), onfocus: (e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" }) },
       el(doc, "div", { class: c(A, "AchievementHoverContainer") + " Panel" }, el(doc, "div", { class: c(I, "AchievementIconWrapper") + " " + c(A, "Icon") + hc(r) }, el(doc, "img", { class: c(I, "Icon"), src: r.badgeURL, alt: "" }))),
-      el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.description))), { sraURL: achievementURL(r) });
-    const event = (rows) => el(doc, "div", { class: c(ACT, "Event", "NoCommentSupport") + " Panel" },
+      el(doc, "div", { class: c(A, "TextSection") }, el(doc, "div", { class: c(A, "Name") }, r.title), el(doc, "div", { class: c(A, "Desc") }, r.description))),
+    open ? { sraURL: url } : { sraKey: url, sraActions: { [BTN.OK]: "View on RetroAchievements" } });
+    const items = (nodes) => bpm ? carousel(doc, nodes, c(ACT, "ActivityAchievementUnlocked"))
+      : el(doc, "div", { class: c(ACT, "ActivityAchievementUnlocked") + " Panel", style: "grid-template-columns: repeat(auto-fit, [col-start] minmax(49%, 260px) [col-end])" },
+        nodes.map((n) => el(doc, "div", { role: "listitem", style: "display: contents" }, n)));
+    const did = (who, what, ...body) => el(doc, "div", { class: c(ACT, "Event", "NoCommentSupport") + " Panel" },
       el(doc, "div", { class: c(ACT, "EventHeadline") + " Panel" },
-        el(doc, "div", { class: c(ACT, "EventActorAvatar") + " Panel" }, el(doc, "div", { class: c(AV, "avatarHolder") + " avatarHolder no-drag FillArea online" },
-          el(doc, "div", { class: c(AV, "avatarStatus") + " avatarStatus right" }), me?.avatar_url_full && el(doc, "img", { class: c(AV, "avatar") + " avatar", src: me.avatar_url_full, alt: "" }))),
-        el(doc, "span", { class: c(ACT, "SpanEvent") }, el(doc, "span", { class: c(ACT, "ActorName") + " online" }, el(doc, "span", { class: c(N, "playerName") }, me?.m_strPlayerName ?? "You")), " ", el(doc, "span", {}, "achieved"))),
-      el(doc, "div", { class: c(ACT, "EventBody") }, current.bpm ? carousel(doc, rows.map(item), c(ACT, "ActivityAchievementUnlocked"))
-        : el(doc, "div", { class: c(ACT, "ActivityAchievementUnlocked") + " Panel", style: "grid-template-columns: repeat(auto-fit, [col-start] minmax(49%, 260px) [col-end])" },
-          rows.map((r) => el(doc, "div", { role: "listitem", style: "display: contents" }, item(r))))));
+        el(doc, "div", { class: c(ACT, "EventActorAvatar") + " Panel" }, el(doc, "div", { class: c(AV, "avatarHolder") + ` avatarHolder no-drag FillArea ${who.state}` },
+          el(doc, "div", { class: c(AV, "avatarStatus") + " avatarStatus right" }), who.avatar && el(doc, "img", { class: c(AV, "avatar") + " avatar", src: who.avatar, alt: "" }))),
+        el(doc, "span", { class: c(ACT, "SpanEvent") }, el(doc, "span", { class: c(ACT, "ActorName") + ` ${who.state}` }, el(doc, "span", { class: c(N, "playerName") }, who.name)), " ", el(doc, "span", {}, what))),
+      el(doc, "div", { class: c(ACT, "EventBody") }, ...body));
+
+    const label = { set: "Major Update", added: "Regular Update", release: "Game Release" };
+    const news = (sp, n) => {
+      const subset = sp !== p && subsetName(sp), major = !subset && n.kind !== "added";
+      const pictures = n.kind === "added" ? n.badgeURLs : subset ? [sp.game.iconURL] : n.imageURL ? [n.imageURL] : [];
+      return inColumn(pressable(doc, `sra-news${major ? " sra-major" : ""} sra-${n.kind}`, () => openRA(sp.game.raURL), `${n.kind}:${sp.game.id}:${n.at}`, el(doc, "div", { class: "sra-news-in" },
+        major && pictures[0] && el(doc, "img", { class: "sra-news-blur", src: pictures[0], alt: "" }),
+        pictures.length > 0 && el(doc, "div", { class: "sra-news-pic" + (major ? "" : " sra-news-badges") }, pictures.map((src) => el(doc, "img", { src, alt: "" }))),
+        el(doc, "div", { class: "sra-news-main" }, el(doc, "div", { class: "sra-news-kind" }, subset && n.kind === "set" ? label.added : label[n.kind]),
+          el(doc, "div", { class: "sra-news-title" }, !subset ? n.title : n.kind === "set" ? `New subset: ${subset}` : `${n.title} in ${subset}`),
+          el(doc, "div", { class: "sra-news-text" }, n.text)))));
+    };
+    const post = (n) => {
+      const icon = el(doc, "div", { class: "sra-news-icon" });
+      icon.innerHTML = NEWS_SVG;
+      return inColumn(pressable(doc, "sra-news", () => openRA(n.url), `news:${n.url}`, el(doc, "div", { class: "sra-news-in" }, icon, el(doc, "div", { class: "sra-news-main" },
+        el(doc, "div", { class: "sra-news-kind" }, "RetroAchievements News"), el(doc, "div", { class: "sra-news-title" }, n.title), n.text && el(doc, "div", { class: "sra-news-text" }, n.text)))));
+    };
+    const score = (b) => {
+      const icon = el(doc, "span", { style: "display: contents" });
+      icon.innerHTML = b.kind === "time" ? LB_TIME_SVG : LB_SCORE_SVG;
+      const row = pressable(doc, "sra-feed-row", () => bpm ? openRA(b.url) : openLeaderboards(b.id), `board:${b.id}`, icon,
+        el(doc, "div", {}, el(doc, "strong", {}, b.title), [b.mine.rank && `Rank ${rankText(b.mine.rank)}`, b.description].filter(Boolean).join(" · ")), el(doc, "div", { class: "sra-feed-score" }, b.mine.score));
+      return row;
+    };
+
+    // Everything that happened: when (Unix seconds), its day heading, and how to draw it.
+    const events = [], add = (x, draw) => events.push({ at: x.at, day: x.day, draw });
+    const byDay = (rows, day) => rows.reduce((days, r) => { const last = days.at(-1); last && day(last[0]) === day(r) ? last.push(r) : days.push([r]); return days; }, []);
+    const all = p.achievements.length, everyOne = `Unlocked all ${all} achievements`;
+    if (activity.mine) {
+      const w = p.award;
+      if (w) {
+        const full = w.kind === "mastered" || w.kind === "completed";
+        add(w, () => did(me, `${full ? w.kind : "beat"} this game`, items([item({ title: p.game.title, badgeURL: p.game.iconURL, description: full ? everyOne : p.summary?.awardText ?? "Beaten", unlocked: true, hardcore: w.kind === "mastered" }, p.game.raURL)])));
+      }
+      const unlocked = setsOf(p).flatMap((sp) => sp.achievements.filter((r) => r.unlocked)).sort((x, y) => (y.unlockedAt ?? 0) - (x.unlockedAt ?? 0));
+      for (const rows of byDay(unlocked, (r) => r.unlockedDay)) add({ at: rows[0].unlockedAt, day: rows[0].unlockedDay }, () => did(me, "achieved", items(rows.map((r) => item(r, achievementURL(r), openPage)))));
+    }
+    if (activity.scores) {
+      const mine = allBoards(current.lb?.sets ?? []).filter((b) => b.mineAt).sort((x, y) => y.mineAt - x.mineAt);
+      for (const rows of byDay(mine, (b) => b.mineDay)) add({ at: rows[0].mineAt, day: rows[0].mineDay }, () => did(me, rows.length > 1 ? `set ${rows.length} leaderboard scores` : "set a leaderboard score", el(doc, "div", { class: "sra-column" }, rows.map(score))));
+    }
+    if (activity.game) setsOf(p).forEach((sp) => (sp.news ?? []).filter((n) => sp === p || n.kind !== "release").forEach((n) => add(n, () => news(sp, n))));
+    const others = current.community?.data;
+    if (activity.masters) others?.masters?.forEach((x) => add(x, () => did(them(x), "mastered this game", items([item({ title: p.game.title, badgeURL: p.game.iconURL, description: everyOne, unlocked: true, hardcore: true }, `${RA}/user/${encodeURIComponent(x.user)}`)]))));
+    if (activity.comments) others?.comments?.forEach((x) => add(x, () => did(them(x), "commented", inColumn(pressable(doc, "sra-feed-row sra-quote", () => openRA(`${RA}/game/${p.game.id}/comments`), `comment:${x.user}:${x.at}`, el(doc, "span", {}, x.text))))));
+    if (activity.news) others?.news?.forEach((n) => add(n, () => post(n)));
+
+    events.sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
+    const more = bpm ? Object.assign(pressable(doc, "sra-solid", () => openActivityMenu(doc), "activity-menu", "Activity Settings"), { sraActions: { [BTN.OK]: "Select" } })
+      : el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: () => openSettings() }, "Activity Settings");
     const node = section(doc, "Activity", ["AppDetailsSectionHasLabel"], el(doc, "div", { class: c(K.details(), "Body") + " " + c(F, "InnerContainer") },
-      el(doc, "div", { class: "Panel" }, days.map((d) => el(doc, "div", { class: c(ACT, "AppActivityDay") },
-        el(doc, "h4", { class: c(ACT, "AppActivityDate") + " sra-h2" }, d.day ?? "", el(doc, "div", { class: c(ACT, "Rule") })), el(doc, "div", {}, event(d.rows)))))));
+      el(doc, "div", { class: "Panel" }, byDay(events, (e) => e.day).map((day) => el(doc, "div", { class: c(ACT, "AppActivityDay") },
+        el(doc, "h4", { class: c(ACT, "AppActivityDate") + " sra-h2" }, day[0].day ?? "", el(doc, "div", { class: c(ACT, "Rule") })), el(doc, "div", {}, day.map((e) => e.draw()))))),
+      el(doc, "div", { class: "sra-feed-end" }, el(doc, "span", {}, events.length ? "End of Activity" : "No Activity Yet")),
+      el(doc, "div", { class: "sra-feed-more sra-column" }, more)));
     node.classList.add(...c(F, "ActivityFeedContainer").split(" ").filter(Boolean));
     return node;
   };
+  const openActivityMenu = (doc) => openToggleMenu(doc, steamUI.panelHost(doc, true), ACTIVITY_PARTS.map(([part, label]) => ({ label, on: () => activity[part], toggle: () => setActivity(part, !activity[part]) })),
+    () => [...doc.querySelectorAll("[data-sra-panel] .sra-item")].find((n) => n.sraKey === "activity-menu")?.sraNode, "What shows in Activity, for all games");
+
+  // The links a Steam game has to its store page, hub, discussions and guides, to the game's pages on RetroAchievements.
+  const gameLinks = (p) => {
+    const g = p.game, page = `${RA}/game/${g.id}`, subset = (p.subsets ?? []).find((sp) => sp.game);
+    return [["Game Page", g.raURL], subset && ["Subsets", subset.game.raURL], g.forumTopicId && ["Discussions", `${RA}/forums/topic/${g.forumTopicId}`], ["Comments", `${page}/comments`],
+      g.guideURL && ["Guide", g.guideURL], ["Top Players", `${page}/top-achievers`], ["Similar Games", `${page}/suggestions`], ["Supported ROMs", `${page}/hashes`]].filter(Boolean);
+  };
+  const linkBar = (doc, p, info) => {
+    const B = steamUI.classes("GameStatsSection", "MiniAchievements", "AchievementProgressRow");
+    const under = info ?? (B.Container && [...doc.querySelectorAll(sel(B.Container))].find((n) => n.matches(sel(B.InPage))));
+    if (!under) return [];
+    const bar = el(doc, "div", { class: "sra-links", "data-sra-panel": "" }, gameLinks(p).map(([title, url]) => pressable(doc, "", () => openRA(url), url, title)));
+    under.after(bar);
+    return [bar];
+  };
+  const bpmLinks = (doc, p) => el(doc, "div", { "data-sra-panel": "", style: "margin-top: -16px" }, carousel(doc, gameLinks(p).map(([title, url]) => pressable(doc, "sra-solid", () => openRA(url), url, title))));
 
   // ---------------------------------------------------------------- leaderboards
   // RetroAchievements' leaderboards for the game and its subsets: a section on the game page (YOUR STUFF in Big Picture)
@@ -1667,7 +1833,7 @@
   let pendingOpen = null;
   const desktopDoc = () => { const s = steamUI.surface(); return s && !s.bpm ? s.doc : null; };
   const head = (doc, text) => el(doc, "div", { class: "sra-head" }, text);
-  const signedInChanged = () => { forgetLibrary(); syncPlaytimes(); syncLibrary(); if (current) { current.payload = null; load(current.appid, "getPanel"); } };
+  const signedInChanged = () => { forgetLibrary(); syncPlaytimes(); syncLibrary(); if (current) { current.payload = current.community = current.lb = null; load(current.appid, "getPanel"); } };
 
   // navigator.clipboard exists in Steam's desktop window (checked 2026-11-09) but needs that window focused; execCommand is the fallback.
   const copyText = async (doc, area) => {
@@ -1714,6 +1880,12 @@
         error, el(doc, "div", { class: "sra-actions" }, submit)));
         setTimeout(() => user.focus(), 0);
       }
+      kids.push(head(doc, "Activity"), el(doc, "div", { class: "sra-muted" }, "What shows in the Activity section. Applies to all games."), ...ACTIVITY_PARTS.map(([part, title, detail]) => {
+        const state = el(doc, "span", {}, activity[part] ? "On" : "Off");
+        const input = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": title, onchange: () => { setActivity(part, input.checked); state.textContent = input.checked ? "On" : "Off"; } });
+        input.checked = activity[part];
+        return el(doc, "label", { class: "sra-line sra-toggle" }, el(doc, "div", { class: "sra-row-main" }, title, el(doc, "div", { class: "sra-muted" }, detail)), state, input);
+      }));
       const emulatorError = el(doc, "div", { class: "sra-error" });
       const locate = async (e) => {
         emulatorError.textContent = "";
@@ -2473,29 +2645,39 @@
     computed.trackAndCompute();  // Steam built the list before this hook: this run makes it depend on `extra`
     return true;
   };
-  const openNonSteamMenu = (doc, host) => {
+  // Steam's context menu with on/off rows, for a controller. `back` finds what gets focus when it closes.
+  const openToggleMenu = (doc, host, rows, back, note) => {
     closeOverlay?.();
     ensureStyle(doc);
-    const M = steamUI.classes("BasicContextMenuModal", "BasicContextMenuContainer", "contextMenuItem"), nav = [];
-    const label = () => `Show in All Games: ${showInAllGames ? "On" : "Off"}`;
-    const item = el(doc, "div", { class: `${c(M, "contextMenuItem", "Focused")} contextMenuItem Panel sra-item`, role: "menuitemcheckbox", "aria-checked": String(showInAllGames), tabindex: "0",
-      onclick: () => {
-        showInAllGames = !showInAllGames;
-        localStorage.setItem(ALL_GAMES_KEY, showInAllGames ? "1" : "0");
-        item.textContent = label();
-        item.setAttribute("aria-checked", String(showInAllGames));
-        syncAllGames();
-      } }, label());
+    const M = steamUI.classes("BasicContextMenuModal", "BasicContextMenuContainer", "contextMenuItem"), nav = [], focused = c(M, "Focused").split(" ").filter(Boolean);
+    const items = rows.map((row) => {
+      const item = el(doc, "div", { class: `${c(M, "contextMenuItem")} contextMenuItem Panel sra-item sra-menu-row`, role: "menuitemcheckbox", tabindex: "0",
+        onfocus: () => item.classList.add(...focused), onblur: () => item.classList.remove(...focused), onclick: () => { row.toggle(); draw(); } });
+      const draw = () => { item.replaceChildren(el(doc, "span", {}, row.label), el(doc, "span", {}, row.on() ? "On" : "Off")); item.setAttribute("aria-checked", String(row.on())); };
+      draw();
+      return item;
+    });
     const node = el(doc, "div", { class: `BasicUIContextMenu ${c(M, "BasicContextMenuModal")} sra-menu`, onclick: (e) => { if (e.target === node) close(); } },
       el(doc, "div", { class: `${c(M, "BasicContextMenuContainer")} Panel` },
-        el(doc, "div", { class: `${c(M, "contextMenuContents")} Panel sra-column`, role: "menu", "aria-label": "RetroAchievements" }, item)));
-    const close = () => { nav.reverse().forEach((fn) => { try { fn(); } catch (_) {} }); node.remove(); closeOverlay = null; takeFocus(navNodeFor(doc, host)); };
-    // Only A reaches the item; everything else stays in the menu, and B closes it.
-    node.addEventListener("vgp_onbuttondown", safe((e) => { if (e.detail?.button === BTN.OK) return; handled(e); if (e.detail?.button === BTN.CANCEL) close(); }));
+        el(doc, "div", { class: `${c(M, "contextMenuContents")} Panel sra-column`, role: "menu", "aria-label": "RetroAchievements" }, note && el(doc, "div", { class: "sra-menu-note" }, note), items)));
+    const close = () => { nav.reverse().forEach((fn) => { try { fn(); } catch (_) {} }); node.remove(); closeOverlay = null; takeFocus(back?.() ?? navNodeFor(doc, host)); };
+    // A and the D-pad reach the items; everything else stays in the menu, and B closes it.
+    node.addEventListener("vgp_onbuttondown", safe((e) => {
+      const button = e.detail?.button;
+      if (button === BTN.OK || (button >= BTN.DIR_UP && button <= BTN.DIR_RIGHT)) return;
+      handled(e);
+      if (button === BTN.CANCEL) close();
+    }));
+    node.addEventListener("vgp_ondirection", handled);  // past the first or last row
     host.append(node);
     closeOverlay = close;
     takeFocus(registerNav(doc, node, nav, { [BTN.OK]: "Toggle", [BTN.CANCEL]: "Close", [BTN.SECONDARY]: null })[0]);
   };
+  const openNonSteamMenu = (doc, host) => openToggleMenu(doc, host, [{ label: "Show in All Games", on: () => showInAllGames, toggle: () => {
+    showInAllGames = !showInAllGames;
+    localStorage.setItem(ALL_GAMES_KEY, showInAllGames ? "1" : "0");
+    syncAllGames();
+  } }]);
   let optionsDoc = null;
   const onLibraryPad = safe((e) => {
     if (e.detail?.button !== BTN.SECONDARY) return;

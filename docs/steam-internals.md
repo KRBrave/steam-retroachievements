@@ -189,3 +189,12 @@ Steam's globals exist before they're filled. After `SteamClient.Browser.RestartJ
 - **Still there?** Every 15 s the app checks that `window.__sra` exists and puts the script back if not.
 - **The bottom bar's button** can be found without its class: its text is `LocalizationManager.m_mapTokens.get("BottomBar_AddGame")`.
 - **The port:** Steam's client also takes `-devtools-port <n>`. The app only knows 8080.
+
+## Q24 Activity cards and the link bar (verified 2026-12-28, build 1797911173, Vite bundle)
+Shortcuts get neither from Steam. The script draws both with its own classes (`sra-news`, `sra-links`, `sra-solid`) and Steam's values, because the webpack names for these modules are unknown and a copy survives renamed classes. The feed around them (days, headlines, unlocks) still uses Steam's classes (Q14).
+- **Cards** are the same markup and size rules on the desktop and in Big Picture, where they're as wide as the page. Hashes, for finding them again: major `Mfwu5QaGDfk-`, regular `iu02kPaiRx4-`, small `LnDxTD6L7vw-`, end of the feed `QSzEGEIcc1s-`. The frame is `images/glassborder_01.png` as a border image. Labels: "Major Update", "Regular Update", "Small Update / Patch Notes", "Game Release", "News".
+- **Link bar:** on the desktop right after the in-page play bar and the game-details panel (links `uvXRQ054wNo-`). Steam places links itself and moves what doesn't fit into a "…" menu; ours wrap to a second line.
+- **Big Picture's links** are solid buttons in a carousel at the end of GAME INFO (tab 3). A shortcut's page has that carousel, empty.
+- **RetroAchievements has no news for a game**, so `ActivityBuilder` works it out: achievements whose `DateCreated` are within 14 days of each other are one batch, the first is the set and later ones are additions. The dates say when achievements were made, not when they were published. `DateModified` changes too often to mean anything.
+- **Release dates:** `Released` is a calendar day, and `ReleasedAtGranularity` (`day`, `month`, `year` or null) says how much of it is known. Null gets no entry. `/Images/000002.png` is RA's "no picture".
+- **Players and comments:** `API_GetGameRankAndScore` with `t=1` (latest masters) and `API_GetComments` with `t=1`. The user "Server" is RA's log of edits. Both are kept for an hour, as is the site's `rss-news`.

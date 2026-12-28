@@ -155,6 +155,7 @@ public final class BridgeHandler: BridgeHandling {
     struct DiagnosticsParams: Decodable { var steamBuild: Int? }
     struct LeaderboardsParams: Decodable { var gameIds: [Int]; var fresh: Bool? }
     struct EntriesParams: Decodable { var id: Int; var offset: Int; var count: Int }
+    struct ActivityParams: Decodable { var gameId: Int; var masters, comments, news: Bool }
     struct BestsParams: Decodable { var gameIds: [Int]; var since: Double }
     struct LibraryGame: Encodable, Equatable, Sendable {
         var gameId, consoleId: Int
@@ -284,6 +285,10 @@ public final class BridgeHandler: BridgeHandling {
                 do { sets.append(try await s.leaderboards(gameId: id, fresh: p.fresh ?? false)) } catch { if i == 0 { throw error } }
             }
             return try encode(sets)
+        case "activity":
+            let p = try d.decode(ActivityParams.self, from: params)
+            guard let s = await services() else { return try encode(CommunityActivity()) }
+            return try encode(await s.activity(gameId: p.gameId, masters: p.masters, comments: p.comments, news: p.news))
         case "leaderboardEntries":
             let p = try d.decode(EntriesParams.self, from: params)
             guard let s = await services() else { return try encode(LeaderboardEntriesPage(total: 0, entries: [])) }
