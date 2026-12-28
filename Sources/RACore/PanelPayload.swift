@@ -12,7 +12,21 @@ public struct PanelPayload: Codable, Equatable, Sendable {
     public var updatedText: String?
     /// One full panel per subset of the game, for the clickable subset icons; each opens like the game's own achievements view.
     public var subsets: [PanelPayload] = []
-    public struct Game: Codable, Equatable, Sendable { public var id: Int; public var title, consoleName, iconURL, raURL: String; public var details: [Detail] }
+    /// The game's own news for the activity feed, newest first.
+    public var news: [ActivityNews] = []
+    public var award: Award?
+    public struct Game: Codable, Equatable, Sendable {
+        public var id: Int
+        public var title, consoleName, iconURL, raURL: String
+        public var details: [Detail]
+        public var forumTopicId: Int?
+        public var guideURL: String?
+        /// Everyone who has played it on RetroAchievements.
+        public var players: Int?
+        public var titleURL, ingameURL, boxArtURL: String?
+    }
+    /// The best award the user has for the game, and when they got it.
+    public struct Award: Codable, Equatable, Sendable { public var kind: String; public var at: Int; public var day: String }
     public struct Detail: Codable, Equatable, Sendable {
         public var label, value: String
         public init(label: String, value: String) { self.label = label; self.value = value }
@@ -50,25 +64,26 @@ public enum PanelBuilder {
                                notice: notice(verification, emulatorName: emulatorName), consoleId: p.consoleId)
         if p.achievements.isEmpty { out.message = "No achievements for this game on RetroAchievements yet." }
 
-        let dateOnly = formatter(.medium, .none, timeZone, locale)
         let details: [(String, String?)] = [
             ("Console", p.consoleName), ("Developer", p.developer), ("Publisher", p.publisher), ("Genre", p.genre),
-            ("Released", p.released.flatMap { RADate.formatter.date(from: $0) }.map { dateOnly.string(from: $0) }),
+            ("Released", released(p, locale)),
         ]
         out.game = .init(id: p.id, title: p.title, consoleName: p.consoleName, iconURL: media + p.imageIcon,
                          raURL: "https://retroachievements.org/game/\(p.id)",
-                         details: details.compactMap { label, value in value.flatMap { $0.isEmpty ? nil : .init(label: label, value: $0) } })
+                         details: details.compactMap { label, value in value.flatMap { $0.isEmpty ? nil : .init(label: label, value: $0) } },
+                         forumTopicId: p.forumTopicId.flatMap { $0 > 0 ? $0 : nil }, guideURL: p.guideURL.flatMap { BridgeRouter.isAllowedExternalURL($0) ? $0 : nil },
+                         players: p.numDistinctPlayers > 0 ? p.numDistinctPlayers : nil,
+                         titleURL: ActivityBuilder.image(p.imageTitle), ingameURL: ActivityBuilder.image(p.imageIngame), boxArtURL: ActivityBuilder.image(p.imageBoxArt))
+        out.news = ActivityBuilder.news(p, timeZone: timeZone, locale: locale)
 
         let earned = { (a: RAAchievement) in a.dateEarnedHardcore ?? a.dateEarned }
         let unlocked = p.achievements.filter { earned($0) != nil }.sorted { earned($0)! > earned($1)! }
         let locked = p.achievements.filter { earned($0) == nil }.sorted { $0.displayOrder < $1.displayOrder }
         let full = formatter(.medium, .short, timeZone, locale)
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let thisYear = formatter(.none, .none, timeZone, locale), otherYear = formatter(.none, .none, timeZone, locale)
-        thisYear.setLocalizedDateFormatFromTemplate("MMMMd")
-        otherYear.setLocalizedDateFormatFromTemplate("yMMMMd")
-        let day = { (d: Date) in (calendar.isDate(d, equalTo: Date(), toGranularity: .year) ? thisYear : otherYear).string(from: d) }
+        let day = dayText(timeZone, locale)
+        if let kind = p.highestAwardKind, awards[kind] != nil, let date = p.highestAwardDate.flatMap(RADate.parse) {
+            out.award = .init(kind: kind, at: Int(date.timeIntervalSince1970), day: day(date))
+        }
         let rarity = { (a: RAAchievement) in p.numDistinctPlayers > 0 ? Double(a.numAwarded) * 100 / Double(p.numDistinctPlayers) : nil }
         out.achievements = (unlocked + locked).map { a in
             let isUnlocked = earned(a) != nil
@@ -116,8 +131,25 @@ public enum PanelBuilder {
         }
     }
 
+    /// "Sep 13, 1985", "Sep 1985" or "1985", as much as RA knows. A calendar day, so it's read and written in UTC.
+    private static func released(_ p: RAGameProgress, _ locale: Locale) -> String? {
+        let f = formatter(.medium, .none, TimeZone(identifier: "UTC")!, locale)
+        if let template = ["month": "yMMM", "year": "y"][p.releasedAtGranularity ?? ""] { f.setLocalizedDateFormatFromTemplate(template) }
+        return p.released.flatMap(RADate.parse).map(f.string)
+    }
+
     static func lastUpdated(_ d: Date) -> String {
         "Last updated " + formatter(.none, .short, .current, .current).string(from: d)
+    }
+
+    /// The activity feed's day headings: "August 31", with the year when it isn't this one.
+    static func dayText(_ timeZone: TimeZone, _ locale: Locale) -> (Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let thisYear = formatter(.none, .none, timeZone, locale), otherYear = formatter(.none, .none, timeZone, locale)
+        thisYear.setLocalizedDateFormatFromTemplate("MMMMd")
+        otherYear.setLocalizedDateFormatFromTemplate("yMMMMd")
+        return { [calendar] d in (calendar.isDate(d, equalTo: Date(), toGranularity: .year) ? thisYear : otherYear).string(from: d) }
     }
 
     static func formatter(_ date: DateFormatter.Style, _ time: DateFormatter.Style, _ tz: TimeZone, _ locale: Locale) -> DateFormatter {

@@ -130,6 +130,29 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     #expect(found[.skyemu]?.exe == appData.appendingPathComponent("EmuDeck/Emulators/SkyEmu/SkyEmu.exe").path)
 }
 
+/// Issue #21: standalone emulators in folders that aren't named after them.
+@Test func detectsWindowsEmulatorsInFoldersNamedOtherwise() {
+    let root = tempDir()
+    let drive = root.appendingPathComponent("DriveD"), profile = root.appendingPathComponent("UserProfile")
+    touch(drive, "Emulators/PS2/pcsx2.exe")
+    touch(drive, "Emulators/Sony/PS1/duckstation-qt-x64-ReleaseLTCG.exe")
+    touch(drive, "Games/Dolphin-x64/Dolphin.exe")
+    touch(profile, "PPSSPP/PPSSPPWindows64.exe")
+    // Only folders for emulators are searched whatever their subfolders are called.
+    touch(drive, "Games/Dreamcast/flycast.exe")
+    // A folder named after the emulator wins over any other.
+    touch(drive, "Emulators/Backup/SkyEmu.exe")
+    touch(drive, "Games/SkyEmu/SkyEmu.exe")
+
+    let found = EmulatorFinder.detectWindows(env: ["USERPROFILE": profile.path], driveRoots: [drive.path], steamLibraries: [], pathSeparator: "/")
+    #expect(found[.pcsx2]?.exe == drive.appendingPathComponent("Emulators/PS2/pcsx2.exe").path)
+    #expect(found[.duckstation]?.exe == drive.appendingPathComponent("Emulators/Sony/PS1/duckstation-qt-x64-ReleaseLTCG.exe").path)
+    #expect(found[.dolphin]?.exe == drive.appendingPathComponent("Games/Dolphin-x64/Dolphin.exe").path)
+    #expect(found[.ppsspp]?.exe == profile.appendingPathComponent("PPSSPP/PPSSPPWindows64.exe").path)
+    #expect(found[.flycast] == nil)
+    #expect(found[.skyemu]?.exe == drive.appendingPathComponent("Games/SkyEmu/SkyEmu.exe").path)
+}
+
 // These two rely on the executable permission, which Windows doesn't have.
 #if !os(Windows)
 @Test func detectsLinuxPathsAppImagesFlatpaksAndEmuDeckLaunchers() {
@@ -333,6 +356,34 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     let pcsx2After = (afterForget["emulators"] as? [[String: Any]])?.first { $0["id"] as? String == "pcsx2" }
     #expect(pcsx2After?["chosen"] as? Bool == false)
     #expect(pcsx2After?["path"] as? String == detected.path)
+}
+
+/// Issue #21: a located program can have any name, and the games added with it still have to be recognized, also after a restart.
+@Test func gamesOfALocatedRenamedEmulatorAreRecognized() async throws {
+    let dir = tempDir()
+    let folderFile = dir.appendingPathComponent("rom-folder.txt")
+    func handler() -> BridgeHandler {
+        BridgeHandler(services: { nil }, actions: BridgeActions(chooseFile: { nil }), push: { _ in },
+                      installed: { Installed(emulators: [:], coresDirectories: []) }, hasher: PathHasher(byFile: [:]), folderFile: folderFile)
+    }
+    func parse(_ exe: URL) -> EmulatorLaunch? {
+        let item = ScanItem(romPath: "/roms/ps2/Ico.iso", title: "Ico", consoleId: 21, emulator: .pcsx2, coreFile: nil, status: .ready)
+        let spec = Scanner.shortcut(for: item, installed: Installed(emulators: [.pcsx2: Launcher(exe: exe.path)], coresDirectories: []))
+        return EmulatorLaunch.parse(exe: spec.exe, launchOptions: spec.launchOptions)
+    }
+    let expected = EmulatorLaunch(emulator: .pcsx2, coreFile: nil, romPath: "/roms/ps2/Ico.iso")
+
+    let located = touchExec(dir, "My PS2\(exe)")
+    #expect(parse(located) == nil)
+    let params = try JSONSerialization.data(withJSONObject: ["emulator": "pcsx2", "path": located.path])
+    _ = try await handler().handle(method: "locateEmulator", params: params)
+    #expect(parse(located) == expected)
+
+    // Saved by an earlier run of the app.
+    let saved = touchExec(dir, "Old PS2\(exe)")
+    try JSONEncoder().encode(["pcsx2": saved.path]).write(to: dir.appendingPathComponent("emulators.json"))
+    _ = handler()
+    #expect(parse(saved) == expected)
 }
 
 // MARK: 5. Per-emulator shortcut parsing

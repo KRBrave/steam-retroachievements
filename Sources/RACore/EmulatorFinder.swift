@@ -244,6 +244,13 @@ public enum EmulatorFinder {
             let paths = entries.filter { $0.lowercased().hasPrefix(e.baseName) }.map { join(dir, $0) }.filter(isExec)
             return bestMatch(for: e, in: paths, allowBareDolphin: true)
         }
+        var subfolderCache: [String: [String]] = [:]
+        func subfolders(_ dir: String) -> [String] {
+            if let cached = subfolderCache[dir] { return cached }
+            let folders = list(dir).map { join(dir, $0) }.filter(isDir)
+            subfolderCache[dir] = folders
+            return folders
+        }
 
         // Container roots checked once per scan (subfolders starting with emulator name, at most 2 levels deep).
         var rawContainers: [String] = []
@@ -258,18 +265,23 @@ public enum EmulatorFinder {
             for sub in ["Emulators", "Emulation", "Emulation\(sep)tools"] {
                 rawContainers.append(join(profile, sub))
             }
+            rawContainers.append(profile)
         }
         for rawDrive in driveRoots {
             var drive = rawDrive
             while drive.count > 2, drive.hasSuffix(sep) || drive.hasSuffix("/") { drive.removeLast() }
             for sub in ["Emulators", "Emulation", "Emus", "Emulator",
-                        "RetroBat\(sep)emulators", "LaunchBox\(sep)Emulators", "Games\(sep)Emulators"] {
+                        "RetroBat\(sep)emulators", "LaunchBox\(sep)Emulators", "Games\(sep)Emulators", "Games"] {
                 rawContainers.append(join(drive, sub))
             }
             rawContainers.append(drive)
         }
         var seenContainers = Set<String>()
         let containers = rawContainers.filter { seenContainers.insert($0).inserted && isDir(($0.count == 2 && $0.hasSuffix(":")) ? $0 + sep : $0) }
+        // Folders that are for emulators: a subfolder there can have any name (`Emulators\PS2`).
+        let emulatorFolders = containers.filter { path in
+            ["emulators", "emulation", "emus", "emulator"].contains(path.split { $0 == "/" || $0 == "\\" }.last?.lowercased() ?? "")
+        }
         // Last, after PATH: what lies here may be an old copy, and a program file directly in them is as likely an installer.
         let looseContainers = env["USERPROFILE"].map { profile in ["Desktop", "Downloads", "Documents"].map { join(profile, $0) }.filter(isDir) } ?? []
         let pathDirs = (env["Path"] ?? env["PATH"] ?? "").split(separator: ";").map(String.init).filter { !$0.isEmpty }
@@ -294,9 +306,17 @@ public enum EmulatorFinder {
                 }
                 return nil
             }
-            // 3. Executables on PATH, then 4. the loose folders.
+            func inAnySubfolder(of container: String) -> String? {
+                for level1 in subfolders(container) {
+                    if let exe = bestExe(in: level1, for: e) { return exe }
+                    if let exe = subfolders(level1).lazy.compactMap({ bestExe(in: $0, for: e) }).first { return exe }
+                }
+                return nil
+            }
+            // 3. Executables on PATH, 4. emulator folders whatever their subfolders are called, then 5. the loose folders.
             if let exe = containers.lazy.compactMap({ bestExe(in: $0, for: e) ?? inSubfolders(of: $0) }).first
                 ?? pathDirs.lazy.compactMap({ bestExe(in: $0, for: e) }).first
+                ?? emulatorFolders.lazy.compactMap({ inAnySubfolder(of: $0) }).first
                 ?? looseContainers.lazy.compactMap({ inSubfolders(of: $0) }).first {
                 found[e] = Launcher(exe: exe)
             }

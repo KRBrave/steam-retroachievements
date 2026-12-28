@@ -17,7 +17,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: swift:6.4.2-jammy
+    # Not jammy or noble: the socket test needs a libcurl with WebSockets. The program itself brings its own.
+    container: swift:6.4.2-trixie
     steps:
       # zip and unzip are for the tests (they build and read zipped ROMs).
       - name: Install tools

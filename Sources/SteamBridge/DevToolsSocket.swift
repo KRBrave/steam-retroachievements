@@ -25,13 +25,31 @@ final class DevToolsSocket: @unchecked Sendable {
         let (messages, continuation) = AsyncStream.makeStream(of: String.self)
         self.messages = messages
         task.resume()
-        Self.receive(task, maximumMessageSize, continuation)
+        Self.receive(task, maximumMessageSize, continuation, Pieces())
     }
 
-    private static func receive(_ task: URLSessionWebSocketTask, _ limit: Int, _ continuation: AsyncStream<String>.Continuation) {
+    /// Foundation on Linux hands a message over as it comes off the wire, a few KB at a time, each piece as if it were a whole one.
+    /// Every DevTools message is one JSON object in plain ASCII, so the pieces are joined until they parse.
+    private final class Pieces: @unchecked Sendable {  // only the receive in progress uses it
+        private var bytes = Data()
+
+        /// The text so far, once it's a whole message or over the limit; nil while more is to come.
+        func add(_ piece: String, limit: Int) -> String? {
+            #if os(Linux)
+            bytes.append(contentsOf: piece.utf8)
+            guard bytes.count > limit || (bytes.last == UInt8(ascii: "}") && (try? JSONSerialization.jsonObject(with: bytes)) != nil) else { return nil }
+            defer { bytes = Data() }
+            return String(decoding: bytes, as: UTF8.self)
+            #else
+            return piece
+            #endif
+        }
+    }
+
+    private static func receive(_ task: URLSessionWebSocketTask, _ limit: Int, _ continuation: AsyncStream<String>.Continuation, _ pieces: Pieces) {
         task.receive { result in
             guard case .success(let message) = result else { return continuation.finish() }
-            if case .string(let text) = message {
+            if case .string(let piece) = message, let text = pieces.add(piece, limit: limit) {
                 // URLSession's maximumMessageSize isn't enforced on every macOS (28 delivers 200 KB past a 10 KB limit).
                 guard text.utf8.count <= limit else {
                     task.cancel(with: .messageTooBig, reason: nil)
@@ -39,7 +57,7 @@ final class DevToolsSocket: @unchecked Sendable {
                 }
                 continuation.yield(text)
             }
-            receive(task, limit, continuation)
+            receive(task, limit, continuation, pieces)
         }
     }
 

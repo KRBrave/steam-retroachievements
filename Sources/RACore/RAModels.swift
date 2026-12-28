@@ -50,19 +50,21 @@ public struct RAAchievement: Codable, Equatable, Sendable {
     public var dateEarnedHardcore: Date?
     /// "progression", "win_condition", "missable" or nil; nil too in progress cached before the app read it.
     public var type: String?
+    /// When the achievement was made, as RA sent it; nil in progress cached before the app read it.
+    public var dateCreated: String?
 
     public init(id: Int, title: String, description: String, points: Int, badgeName: String, displayOrder: Int,
-                numAwarded: Int, numAwardedHardcore: Int, dateEarned: Date?, dateEarnedHardcore: Date?, type: String? = nil) {
+                numAwarded: Int, numAwardedHardcore: Int, dateEarned: Date?, dateEarnedHardcore: Date?, type: String? = nil, dateCreated: String? = nil) {
         self.id = id; self.title = title; self.description = description; self.points = points
         self.badgeName = badgeName; self.displayOrder = displayOrder; self.numAwarded = numAwarded
         self.numAwardedHardcore = numAwardedHardcore; self.dateEarned = dateEarned; self.dateEarnedHardcore = dateEarnedHardcore
-        self.type = type
+        self.type = type; self.dateCreated = dateCreated
     }
 
     enum CodingKeys: String, CodingKey {
         case id = "ID", title = "Title", description = "Description", points = "Points", badgeName = "BadgeName"
         case displayOrder = "DisplayOrder", numAwarded = "NumAwarded", numAwardedHardcore = "NumAwardedHardcore"
-        case dateEarned = "DateEarned", dateEarnedHardcore = "DateEarnedHardcore", type
+        case dateEarned = "DateEarned", dateEarnedHardcore = "DateEarnedHardcore", type, dateCreated = "DateCreated"
     }
 }
 
@@ -82,6 +84,11 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
     public var userTotalPlaytime: Int?
     /// "mastered", "completed", "beaten-hardcore", "beaten-softcore" or nil; nil too in progress cached before the app read it.
     public var highestAwardKind: String?
+    // All nil too in progress cached before the app read them.
+    public var highestAwardDate, imageTitle, imageIngame, imageBoxArt, guideURL: String?
+    /// How much of `released` is known: "day", "month" or "year".
+    public var releasedAtGranularity: String?
+    public var forumTopicId: Int?
 
     public init(id: Int, title: String, consoleId: Int, consoleName: String, imageIcon: String, publisher: String?, developer: String?,
                 genre: String?, released: String?, numDistinctPlayers: Int, achievements: [RAAchievement], userTotalPlaytime: Int? = nil, highestAwardKind: String? = nil) {
@@ -95,7 +102,8 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
         case id = "ID", title = "Title", consoleId = "ConsoleID", consoleName = "ConsoleName", imageIcon = "ImageIcon"
         case publisher = "Publisher", developer = "Developer", genre = "Genre", released = "Released"
         case numDistinctPlayers = "NumDistinctPlayers", achievements = "Achievements", userTotalPlaytime = "UserTotalPlaytime"
-        case highestAwardKind = "HighestAwardKind"
+        case highestAwardKind = "HighestAwardKind", highestAwardDate = "HighestAwardDate", imageTitle = "ImageTitle", imageIngame = "ImageIngame"
+        case imageBoxArt = "ImageBoxArt", guideURL = "GuideURL", releasedAtGranularity = "ReleasedAtGranularity", forumTopicId = "ForumTopicID"
     }
 
     public init(from d: Decoder) throws {
@@ -112,6 +120,13 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
         numDistinctPlayers = try c.decodeIfPresent(Int.self, forKey: .numDistinctPlayers) ?? 0
         userTotalPlaytime = try c.decodeIfPresent(Int.self, forKey: .userTotalPlaytime)
         highestAwardKind = try c.decodeIfPresent(String.self, forKey: .highestAwardKind)
+        highestAwardDate = try c.decodeIfPresent(String.self, forKey: .highestAwardDate)
+        imageTitle = try c.decodeIfPresent(String.self, forKey: .imageTitle)
+        imageIngame = try c.decodeIfPresent(String.self, forKey: .imageIngame)
+        imageBoxArt = try c.decodeIfPresent(String.self, forKey: .imageBoxArt)
+        guideURL = try c.decodeIfPresent(String.self, forKey: .guideURL)
+        releasedAtGranularity = try c.decodeIfPresent(String.self, forKey: .releasedAtGranularity)
+        forumTopicId = try c.decodeIfPresent(Int.self, forKey: .forumTopicId)
         // RA sends achievements as an object keyed by ID, or as [] when the game has none;
         // our own cache stores them as an array.
         if let byID = try? c.decode([String: RAAchievement].self, forKey: .achievements) {
@@ -190,6 +205,12 @@ public struct RAUnlock: Codable, Equatable, Sendable {
 }
 
 enum RADate {
+    /// RA's endpoints write dates three ways: "2012-11-02 00:03:12", ISO 8601 with or without fractions, and "1985-09-13".
+    static func parse(_ s: String) -> Date? {
+        formatter.date(from: s) ?? formatter.date(from: s + " 00:00:00")
+            ?? ISO8601DateFormatter().date(from: s.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression))
+    }
+
     static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

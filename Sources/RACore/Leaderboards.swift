@@ -124,6 +124,9 @@ public struct LeaderboardSet: Codable, Equatable, Sendable {
         /// The user's place as a share of the board, 1-100, when `total` is known.
         public var topPercent: Int?
         public var url: String
+        /// When the user's score was set, for the activity feed: Unix seconds and the feed's day heading.
+        public var mineAt: Int?
+        public var mineDay: String?
     }
 
     public struct Entry: Codable, Equatable, Sendable {
@@ -152,13 +155,14 @@ public enum LeaderboardBuilder {
 
     public static func set(gameId: Int, boards: [RALeaderboard], mine: [RAUserLeaderboard], totals: [Int: Int], username: String,
                            timeZone: TimeZone = .current, locale: Locale = .current) -> LeaderboardSet {
-        let byId = Dictionary(mine.map { ($0.id, $0.userEntry) }) { a, _ in a }
+        let byId = Dictionary(mine.map { ($0.id, $0.userEntry) }) { a, _ in a }, day = PanelBuilder.dayText(timeZone, locale)
         return LeaderboardSet(gameId: gameId, boards: boards.filter { ($0.state ?? "active") == "active" }.map { b in
-            let total = totals[b.id], my = byId[b.id]
+            let total = totals[b.id], my = byId[b.id], set = my?.date.flatMap(parseDate)
             return .init(id: b.id, title: b.title, description: b.description, kind: timeFormats.contains(b.format.uppercased()) ? "time" : "score",
                          lowerIsBetter: b.rankAsc, top: b.topEntry.map { entry($0, rank: 1, username: username, timeZone: timeZone, locale: locale) },
                          mine: my.map { entry($0, username: username, timeZone: timeZone, locale: locale) }, total: total,
-                         topPercent: topPercent(rank: my?.rank, total: total), url: "https://retroachievements.org/leaderboardinfo.php?i=\(b.id)")
+                         topPercent: topPercent(rank: my?.rank, total: total), url: "https://retroachievements.org/leaderboardinfo.php?i=\(b.id)",
+                         mineAt: set.map { Int($0.timeIntervalSince1970) }, mineDay: set.map(day))
         })
     }
 
