@@ -72,8 +72,8 @@ public enum ActivityBuilder {
     }
 
     /// RA answers with this picture for a game that has none.
-    private static func image(_ path: String?) -> String? {
-        path.flatMap { $0.isEmpty || $0 == "/Images/000002.png" ? nil : PanelBuilder.media + $0 }
+    static func image(_ path: String?) -> String? {
+        path.flatMap { !$0.hasPrefix("/Images/") || $0 == "/Images/000002.png" ? nil : PanelBuilder.media + $0 }
     }
 
     static func post(user: String, date: String?, text: String? = nil, day: (Date) -> String) -> CommunityActivity.Post? {
@@ -128,14 +128,14 @@ extension Services {
         async let mastered: [CommunityActivity.Post]? = masters ? reused("masters-\(gameId)", now) {
             let list = try JSONDecoder().decode([RAMaster].self, from: try await client.request("API_GetGameRankAndScore.php", ["g": "\(gameId)", "t": "1"]))
             // The user's own is in the feed already, as their award.
-            return Array(list.filter { $0.user.lowercased() != client.credentials.username.lowercased() }.compactMap { ActivityBuilder.post(user: $0.user, date: $0.lastAward, day: day) }.prefix(ActivityBuilder.shown))
+            return list.filter { $0.user.lowercased() != client.credentials.username.lowercased() }.compactMap { ActivityBuilder.post(user: $0.user, date: $0.lastAward, day: day) }
         } : nil
         async let commented: [CommunityActivity.Post]? = comments ? reused("comments-\(gameId)", now) {
-            let page = try JSONDecoder().decode(RAComments.self, from: try await client.request("API_GetComments.php", ["t": "1", "i": "\(gameId)", "c": "10", "sort": "-submitted"]))
+            let page = try JSONDecoder().decode(RAComments.self, from: try await client.request("API_GetComments.php", ["t": "1", "i": "\(gameId)", "c": "25", "sort": "-submitted"]))
             // "Server" is RA's own log of edits to the game.
-            return Array(page.results.filter { $0.user != "Server" }.compactMap {
+            return page.results.filter { $0.user != "Server" }.compactMap {
                 ActivityBuilder.post(user: $0.user, date: $0.submitted, text: $0.text.trimmingCharacters(in: .whitespacesAndNewlines), day: day)
-            }.prefix(ActivityBuilder.shown))
+            }
         } : nil
         async let posted: [CommunityActivity.SiteNews]? = news ? reused("site-news", now) {
             let (data, status) = try await client.transport.get(URL(string: "https://retroachievements.org/rss-news")!)

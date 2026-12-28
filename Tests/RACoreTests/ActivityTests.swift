@@ -64,9 +64,19 @@ private func news(_ p: RAGameProgress) -> [ActivityNews] { ActivityBuilder.news(
     #expect(build(p).game?.guideURL == nil && build(p).award == nil)
 }
 
+@Test func panelCarriesTheGamesPictures() {
+    var p = game([])
+    p.imageIngame = "/Images/3.png"; p.imageBoxArt = "/Images/000002.png"  // RA's "no picture"
+    let g = build(p).game
+    #expect(g?.titleURL == "https://media.retroachievements.org/Images/2.png" && g?.ingameURL == "https://media.retroachievements.org/Images/3.png")
+    #expect(g?.boxArtURL == nil)
+    p.imageBoxArt = ".example.org/Images/3.png"  // would change the address's host
+    #expect(build(p).game?.boxArtURL == nil)
+}
+
 @Test func progressReadsTheNewFields() async throws {
     let p = try await RAClient(credentials: creds, transport: FakeTransport { _ in (fixture("game-progress"), 200) }).gameProgress(gameId: 1)
-    #expect(p.forumTopicId == 112 && p.imageTitle == "/Images/054993.png" && p.imageIngame == "/Images/000010.png")
+    #expect(p.forumTopicId == 112 && p.imageTitle == "/Images/054993.png" && p.imageIngame == "/Images/000010.png" && p.imageBoxArt == "/Images/051872.png")
     #expect(p.releasedAtGranularity == "day" && p.achievements[1].dateCreated == "2012-11-02 00:03:12")
 }
 
@@ -103,7 +113,7 @@ private func transport(failing: String? = nil) -> FakeTransport {
 @Test func communityActivityAndSiteNews() async throws {
     let t = transport(), s = Services(credentials: me, dataDirectory: tempDir(), transport: t)
     let a = await s.activity(gameId: 1446, masters: true, comments: true, news: true)
-    #expect(a.masters?.map(\.user) == ["A", "C", "D"])
+    #expect(a.masters?.map(\.user) == ["A", "C", "D", "E"])
     #expect(a.masters?.first?.at == 1_686_148_998 && a.masters?.first?.avatarURL == "https://media.retroachievements.org/UserPic/A.png")
     #expect(a.comments?.map(\.user) == ["PlayTester"] && a.comments?.first?.text == "Great set!")  // RA's own log lines are left out
     #expect(a.news?.map(\.title) == ["Weekly Topic [28 December - 3 January]", "Elsewhere"])
@@ -127,10 +137,10 @@ private func transport(failing: String? = nil) -> FakeTransport {
     _ = await Services(credentials: me, dataDirectory: dir, transport: transport()).activity(gameId: 1, masters: true, comments: true, news: false, now: start)
     let later = await Services(credentials: me, dataDirectory: dir, transport: transport(failing: "API_GetComments.php"))
         .activity(gameId: 1, masters: true, comments: true, news: false, now: start.addingTimeInterval(9000))
-    #expect(later.masters?.count == 3 && later.comments?.count == 1)
+    #expect(later.masters?.count == 4 && later.comments?.count == 1)
     let never = await Services(credentials: me, dataDirectory: tempDir(), transport: transport(failing: "API_GetComments.php"))
         .activity(gameId: 1, masters: true, comments: true, news: false)
-    #expect(never.masters?.count == 3 && never.comments == nil)
+    #expect(never.masters?.count == 4 && never.comments == nil)
 }
 
 @Test func guidesMayOpenFromRAsOwnGitHubOnly() {

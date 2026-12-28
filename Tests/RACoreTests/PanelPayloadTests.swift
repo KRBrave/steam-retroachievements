@@ -38,6 +38,24 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     #expect(p.game?.raURL == "https://retroachievements.org/game/1446")
 }
 
+@Test func releasedShowsAsMuchOfTheDateAsRAKnows() {
+    let released = { (date: String, granularity: String?) in
+        var p = progress([]); p.released = date; p.releasedAtGranularity = granularity
+        // A calendar day: it must not slip back in the Americas.
+        return PanelBuilder.matched(p, verification: .verified, emulatorName: "", stale: false, savedAt: nil,
+                                    timeZone: TimeZone(identifier: "America/Los_Angeles")!, locale: enUS).game?.details.first { $0.label == "Released" }?.value
+    }
+    #expect(released("1991-06-11", "day") == "Jun 11, 1991")  // what RA sends since it dropped the time
+    #expect(released("1991-06-11 00:00:00", nil) == "Jun 11, 1991")
+    #expect(released("1991-06-01", "month") == "Jun 1991")
+    #expect(released("2010-01-01", "year") == "2010")
+    #expect(released("", nil) == nil)
+}
+
+@Test func playersComeWithTheGame() {
+    #expect(build(progress([ach(1, order: 1)], players: 27_080)).game?.players == 27_080)
+}
+
 @Test func perfectSetSaysSoLikeSteam() {
     let p = build(progress([ach(1, order: 1, earned: Date(timeIntervalSince1970: 0)), ach(2, order: 2, earned: Date(timeIntervalSince1970: 0))]))
     #expect(p.summary?.text == "You've unlocked all achievements! 2/2 (100%)")

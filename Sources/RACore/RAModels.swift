@@ -85,7 +85,7 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
     /// "mastered", "completed", "beaten-hardcore", "beaten-softcore" or nil; nil too in progress cached before the app read it.
     public var highestAwardKind: String?
     // All nil too in progress cached before the app read them.
-    public var highestAwardDate, imageTitle, imageIngame, guideURL: String?
+    public var highestAwardDate, imageTitle, imageIngame, imageBoxArt, guideURL: String?
     /// How much of `released` is known: "day", "month" or "year".
     public var releasedAtGranularity: String?
     public var forumTopicId: Int?
@@ -103,7 +103,7 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
         case publisher = "Publisher", developer = "Developer", genre = "Genre", released = "Released"
         case numDistinctPlayers = "NumDistinctPlayers", achievements = "Achievements", userTotalPlaytime = "UserTotalPlaytime"
         case highestAwardKind = "HighestAwardKind", highestAwardDate = "HighestAwardDate", imageTitle = "ImageTitle", imageIngame = "ImageIngame"
-        case guideURL = "GuideURL", releasedAtGranularity = "ReleasedAtGranularity", forumTopicId = "ForumTopicID"
+        case imageBoxArt = "ImageBoxArt", guideURL = "GuideURL", releasedAtGranularity = "ReleasedAtGranularity", forumTopicId = "ForumTopicID"
     }
 
     public init(from d: Decoder) throws {
@@ -123,6 +123,7 @@ public struct RAGameProgress: Codable, Equatable, Sendable {
         highestAwardDate = try c.decodeIfPresent(String.self, forKey: .highestAwardDate)
         imageTitle = try c.decodeIfPresent(String.self, forKey: .imageTitle)
         imageIngame = try c.decodeIfPresent(String.self, forKey: .imageIngame)
+        imageBoxArt = try c.decodeIfPresent(String.self, forKey: .imageBoxArt)
         guideURL = try c.decodeIfPresent(String.self, forKey: .guideURL)
         releasedAtGranularity = try c.decodeIfPresent(String.self, forKey: .releasedAtGranularity)
         forumTopicId = try c.decodeIfPresent(Int.self, forKey: .forumTopicId)

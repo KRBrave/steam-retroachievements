@@ -351,8 +351,6 @@
   :where(.sra-h2) { margin: 0; font: unset; }
   .sra-hc img { outline: 2px solid #e5b143; outline-offset: -2px; }  /* RetroAchievements' gold frame for hardcore unlocks (the img is positioned, so it'd cover its wrapper's outline) */
   .sra-info { display: flex; flex-direction: column; gap: 12px; padding: 16px; font-size: 13px; color: #c6d4df; }
-  .sra-info dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 24px; margin: 0; }
-  .sra-info dt { color: #8b929b; } .sra-info dd { margin: 0; color: #fff; }
   .sra-info .sra-notice { margin: 0; }
   .sra-info .sra-actions { margin: 0; }
   .sra-message { padding: 16px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
@@ -566,6 +564,34 @@
   .sra-links > div:is(:hover, :focus-visible) { background: #6571805b; color: #fff; outline: none; }
   .sra-solid { flex: none; margin-inline-end: 8px; padding: 10px 24px; border-radius: 2px; background: #3d4450; color: #fff; font-size: 16px; line-height: 22px; white-space: nowrap; cursor: pointer; }
   .sra-solid:is(:hover, :focus) { background: #fff; color: #0e141b; } .sra-solid.sra-item:focus { outline: none; }
+  /* Big Picture's COMMUNITY tab: Steam's grid of cards, its values. */
+  .sra-mosaic { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); grid-auto-rows: minmax(310px, auto); grid-auto-flow: dense; gap: 12px; margin: 8px 0 12px; }
+  .sra-tile { display: flex; flex-direction: column; min-width: 0; background: #23262e; color: #888; font-size: 14px; line-height: 20px; cursor: pointer; scroll-margin: 104px 0 50px; }
+  .sra-tile.sra-item:focus { outline-offset: 2px; }  /* around it: a picture would cover one inside */
+  .sra-tile.sra-wide, .sra-tile.sra-pano { grid-column-end: span 2; } .sra-tile.sra-tall { grid-row-end: span 2; }
+  @media (min-width: 900px) { .sra-tile.sra-pano { grid-column-end: span 3; } }
+  .sra-wide .sra-tile-pic { aspect-ratio: 16 / 9; }
+  .sra-tile-kind { display: flex; gap: 8px; padding: 8px; color: #8b929a; font-size: 12px; font-weight: 700; text-transform: uppercase; } .sra-tile-kind span { margin-left: auto; font-weight: 400; text-transform: none; }
+  .sra-tile-head { display: flex; gap: 6px; padding: 0 10px; } .sra-tile-head > :first-child { flex: none; width: 80px; height: 80px; }
+  .sra-tile-head span { display: flex; align-items: center; justify-content: center; background: #0e141b80; color: #8b929a; } .sra-tile-head svg { width: 44px; height: 44px; }
+  .sra-tile-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin-top: 3px; color: #ebebeb; font-size: 15px; font-weight: 200; line-height: 22px; overflow-wrap: anywhere; }
+  .sra-tile-text { flex: 1; min-height: 0; padding: 10px 10px 0; } .sra-tile-text > div { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
+  .sra-tile-text strong { display: block; margin-bottom: 4px; color: #ebebeb; font-size: 22px; font-weight: 300; line-height: 28px; }
+  .sra-said .sra-tile-text { padding-top: 2px; } .sra-said .sra-tile-text > div { -webkit-line-clamp: 9; color: #c5cad0; font-size: 15px; line-height: 23px; } .sra-said.sra-tall .sra-tile-text > div { -webkit-line-clamp: 23; }
+  @media (max-height: 850px) { .sra-tile.sra-said.sra-tall { grid-row-end: auto; } .sra-said.sra-tall .sra-tile-text > div { -webkit-line-clamp: 9; } }  /* a Deck's screen can't show all of a tall one */
+  .sra-tile-by { display: flex; align-items: center; gap: 12px; padding: 10px; color: #fff; font-size: 13px; } .sra-tile-by img { flex: none; width: 31px; height: 31px; object-fit: cover; }
+  .sra-tile-by div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sra-tile-pic { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #0e141b; } .sra-tile-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .sra-tile-pic img:first-child { object-fit: cover; transform: scale(1.2); filter: blur(24px) brightness(0.55); }
+  .sra-emblem img:last-of-type { inset: 0 0 30px; margin: auto; width: 144px; height: 144px; box-shadow: 0 4px 18px #0009; } .sra-pixels img:last-of-type { image-rendering: pixelated; }
+  .sra-gold img:last-of-type { box-sizing: border-box; border: 3px solid #d9a528; }
+  .sra-wall { display: grid; align-content: start; } .sra-tile-pic.sra-wall img { position: static; aspect-ratio: 1; height: auto; object-fit: cover; transform: none; filter: none; }
+  .sra-tile-pic div { position: absolute; left: 0; bottom: 0; padding: 5px 8px; background: #0e141bb8; color: #bbcddd; }
+  /* Steam's feature list beside a game's box art; its values, like the cards above. */
+  .sra-features { grid-area: features; grid-row-end: 2 span; display: flex; flex-direction: column; padding: 4px 10px 0 4px; }
+  .sra-features > div { display: flex; align-items: center; gap: 5px; height: 24px; color: #919191; font-size: 13px; white-space: nowrap; }
+  .sra-features span { display: flex; justify-content: center; align-items: center; width: 32px; color: #fff; opacity: 0.5; } .sra-features svg { width: 18px; height: 18px; }
+  .sra-features img { box-sizing: border-box; width: 32px; height: 32px; padding: 6px 0; }
   /* Leaderboards: Steam's dark panels, its blue for you, RetroAchievements' gold, silver and bronze for the top three. */
   .sra-lb-kind { display: inline-flex; flex: none; width: 32px; height: 32px; border-radius: 3px; align-items: center; justify-content: center; background: rgba(103, 193, 245, 0.12); color: #67c1f5; }
   .sra-lb-kind svg { width: 18px; height: 18px; }
@@ -765,10 +791,10 @@
   // Big Picture's controller navigation only reaches elements registered in Steam's focus tree (what its own Focusable component does):
   // a node under the nearest registered ancestor, then the element. A failure just leaves the items mouse/touch-only.
   let navCleanups = [];
-  const FLOW_COLUMN = 1, FLOW_ROW = 2;  // Steam's layout enum: NONE, COLUMN, ROW, ...
+  const FLOW_COLUMN = 1, FLOW_ROW = 2, FLOW_GEOMETRIC = 6;  // Steam's layout enum: NONE, COLUMN, ROW, ...
   const BTN = { OK: 1, CANCEL: 2, SECONDARY: 3, BUMPER_LEFT: 5, BUMPER_RIGHT: 6, DIR_UP: 9, DIR_DOWN: 10, DIR_LEFT: 11, DIR_RIGHT: 12 };  // Steam's gamepad buttons
   const handled = (e) => { e.stopPropagation(); e.preventDefault(); };  // how Steam's own handlers claim a button
-  // Each .sra-carousel is a row (left/right) and each .sra-column a column (up/down) of .sra-item; returns the items' nodes in order.
+  // Each .sra-carousel is a row (left/right) and each .sra-column a column (up/down) of .sra-item, and .sra-mosaic a grid where the nearest one is next; returns the items' nodes in order.
   const navNodeFor = (doc, root) => {
     const context = FocusNavController.m_rgAllContexts.find((x) => x.m_rootWindow === doc.defaultView);
     const deepest = (node) => node.m_rgChildren.reduce((best, ch) => deepest(ch) ?? best, node.m_element?.contains(root) ? node : null);
@@ -786,9 +812,9 @@
         cleanups.push(under.Tree.RegisterNavigationItem(node, element));
         return node;
       };
-      return [...root.querySelectorAll(".sra-carousel, .sra-column")].flatMap((group) => {
+      return [...root.querySelectorAll(".sra-carousel, .sra-column, .sra-mosaic")].flatMap((group) => {
         // A group: focus goes to its items, not to it.
-        const groupNode = add(parent, group, { focusable: false, layout: group.classList.contains("sra-carousel") ? FLOW_ROW : FLOW_COLUMN });
+        const groupNode = add(parent, group, { focusable: false, layout: group.classList.contains("sra-carousel") ? FLOW_ROW : group.classList.contains("sra-mosaic") ? FLOW_GEOMETRIC : FLOW_COLUMN });
         return [...group.querySelectorAll(".sra-item")].map((item) => {
           // Steam delivers its gamepad buttons to the element as DOM events (what Focusable's onOKButton listens for).
           item.addEventListener("vgp_onok", (e) => { handled(e); item.click(); });
@@ -890,16 +916,6 @@
 
   const pointsText = (p) => [p.summary.pointsText, p.summary.hardcoreText].filter(Boolean).join(" · ");
 
-  // Big Picture's YOUR STUFF: the game's details as a section.
-  const detailsSection = (doc, p) => {
-    const g = p.game;
-    return section(doc, "Details", ["AppDetailsSectionHasLabel", "RightColumnSection"], el(doc, "div", { class: c(K.details(), "Body") + " sra-info" },
-      p.notice && el(doc, "div", { class: "sra-notice" }, p.notice),
-      el(doc, "dl", {}, el(doc, "dt", {}, "Game"), el(doc, "dd", {}, g.title), g.details.flatMap((d) => [el(doc, "dt", {}, d.label), el(doc, "dd", {}, d.value)]),
-        p.summary && [el(doc, "dt", {}, "Points"), el(doc, "dd", {}, pointsText(p))]),
-      p.updatedText && el(doc, "div", { class: "sra-muted" }, p.updatedText)));
-  };
-
   // Desktop: the (i) button beside settings, controller and favourite, opening the game-details panel under the play bar, like a Steam game's.
   const INFO_SVG = '<svg xmlns="http://www.w3.org/2000/svg" class="SVGIcon_Button SVGIcon_Information" width="256px" height="256px" viewBox="0 0 256 256"><polyline class="I" points="86.883,110.957 152.894,110.957 152.894,181.406 177.117,181.406 177.117,202.485 86.883,202.485 86.883,181.775 109.441,181.775 109.441,130.372 86.883,130.372 "></polyline><circle class="I" cx="128.47" cy="67.607" r="25.517"></circle><circle fill="none" stroke="#000000" stroke-width="14" stroke-miterlimit="10" cx="128" cy="128" r="116.833"></circle></svg>';
   const gameInfo = (doc, p) => {
@@ -969,14 +985,15 @@
     if (!host) return;
     ensureStyle(doc);
     if (current.bpm) {
-      // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section and details under YOUR STUFF.
+      // Like a Steam game: unlocks in the ACTIVITY feed, the achievements section under YOUR STUFF, other players under COMMUNITY, details and links under GAME INFO.
       const tab = bpmTab(doc), p = payload, S = steamUI.classes("SeekTarget", "SpotlightLeftColumn").SeekTarget;
       const nodes = (tab === 0 ? [p.game ? activitySection(doc, p) : messageSection(doc, p)]
-        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), current.lb?.sets?.length && bpmLeaderboards(doc, current.lb.sets), p.game && detailsSection(doc, p)]
+        : tab === 1 ? [p.summary ? bpmStuff(doc, p) : messageSection(doc, p), current.lb?.sets?.length && bpmLeaderboards(doc, current.lb.sets)]
+        : tab === 2 ? [p.game ? bpmCommunity(doc, p) : messageSection(doc, p)]
         : tab === 3 ? [p.game && bpmLinks(doc, p)] : []).filter(Boolean);
       // GAME INFO: under the game's box art, where a Steam game has its links.
       ((S && host.querySelector(sel(S))) ?? host)[tab === 3 ? "append" : "prepend"](...nodes);
-      current.nodes.push(...nodes);
+      current.nodes.push(...nodes, ...(tab === 3 && p.game ? bpmInfo(host, p) : []));
       current.tab = tab;
       const items = nodes.flatMap((n) => registerNav(doc, n, navCleanups, n.querySelector(".sra-lb-card") ? { [BTN.OK]: "View Leaderboard" } : undefined));
       if (refocus >= 0) takeFocus((focusKey && items.find((n) => focusKey === (n.m_element?.sraKey ?? n.m_element?.sraURL))) || items[refocus]);  // the update rebuilt the item that had focus
@@ -1051,7 +1068,8 @@
     const first = parts[0].querySelector(".sra-item");
     if (first) detail(first);  // the most recent unlock, before anything has focus
     return section(doc, "Achievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p),
-      el(doc, "div", { class: c(D, "Body") + " " + c(A, "BodyStopJiggle", "BasicAppDetailsAchievementsSectionBody") }, parts));
+      el(doc, "div", { class: c(D, "Body") + " " + c(A, "BodyStopJiggle", "BasicAppDetailsAchievementsSectionBody") },
+        p.notice && el(doc, "div", { class: "sra-notice" }, p.notice), parts, p.updatedText && el(doc, "div", { class: "sra-muted" }, p.updatedText)));
   };
 
   // ---------------------------------------------------------------- activity feed
@@ -1074,11 +1092,13 @@
   };
 
   // Other players and site news: once per game page, and again when another part is switched on. The feed never waits for them.
+  // Big Picture has a tab for the players, which is always filled: they're asked for when it's first opened, whatever the switches say.
   const ensureCommunity = (p) => {
     if (current.community?.gameId !== p.game.id) current.community = null;  // "Wrong game?" picked another one
-    const want = { masters: activity.masters, comments: activity.comments, news: activity.news }, key = `${p.game.id}:${JSON.stringify(want)}`;
+    const tab = current.bpm && (current.community?.tab || bpmTab(steamUI.doc()) === 2), players = (part) => current.bpm ? tab : activity[part];
+    const want = { masters: players("masters"), comments: players("comments"), news: activity.news }, key = `${p.game.id}:${JSON.stringify(want)}`;
     if (current.community?.key === key || !Object.values(want).includes(true)) return;
-    const page = current, community = page.community = { key, gameId: p.game.id, data: page.community?.data };
+    const page = current, community = page.community = { key, tab, gameId: p.game.id, data: page.community?.data };
     call("activity", { gameId: p.game.id, ...want }, 60000).then(safe((data) => {
       if (current !== page || page.community !== community) return;
       community.data = data;
@@ -1166,8 +1186,8 @@
     }
     if (activity.game) setsOf(p).forEach((sp) => (sp.news ?? []).filter((n) => sp === p || n.kind !== "release").forEach((n) => add(n, () => news(sp, n))));
     const others = current.community?.data;
-    if (activity.masters) others?.masters?.forEach((x) => add(x, () => did(them(x), "mastered this game", items([item({ title: p.game.title, badgeURL: p.game.iconURL, description: everyOne, unlocked: true, hardcore: true }, `${RA}/user/${encodeURIComponent(x.user)}`)]))));
-    if (activity.comments) others?.comments?.forEach((x) => add(x, () => did(them(x), "commented", inColumn(pressable(doc, "sra-feed-row sra-quote", () => openRA(`${RA}/game/${p.game.id}/comments`), `comment:${x.user}:${x.at}`, el(doc, "span", {}, x.text))))));
+    if (!bpm && activity.masters) others?.masters?.slice(0, 3).forEach((x) => add(x, () => did(them(x), "mastered this game", items([item({ title: p.game.title, badgeURL: p.game.iconURL, description: everyOne, unlocked: true, hardcore: true }, `${RA}/user/${encodeURIComponent(x.user)}`)]))));
+    if (!bpm && activity.comments) others?.comments?.slice(0, 3).forEach((x) => add(x, () => did(them(x), "commented", inColumn(pressable(doc, "sra-feed-row sra-quote", () => openRA(`${RA}/game/${p.game.id}/comments`), `comment:${x.user}:${x.at}`, el(doc, "span", {}, x.text))))));
     if (activity.news) others?.news?.forEach((n) => add(n, () => post(n)));
 
     events.sort((x, y) => (y.at ?? 0) - (x.at ?? 0));
@@ -1181,8 +1201,47 @@
     node.classList.add(...c(F, "ActivityFeedContainer").split(" ").filter(Boolean));
     return node;
   };
-  const openActivityMenu = (doc) => openToggleMenu(doc, steamUI.panelHost(doc, true), ACTIVITY_PARTS.map(([part, label]) => ({ label, on: () => activity[part], toggle: () => setActivity(part, !activity[part]) })),
+  const openActivityMenu = (doc) => openToggleMenu(doc, steamUI.panelHost(doc, true), ACTIVITY_PARTS.filter(([part]) => part !== "masters" && part !== "comments").map(([part, label]) => ({ label, on: () => activity[part], toggle: () => setActivity(part, !activity[part]) })),
     () => [...doc.querySelectorAll("[data-sra-panel] .sra-item")].find((n) => n.sraKey === "activity-menu")?.sraNode, "What shows in Activity, for all games");
+
+  // COMMUNITY: Steam's grid of what players made, filled with what RetroAchievements has: comments, masteries, the leaderboards' best,
+  // and the game's own pictures and pages, which every game has. So it's never empty, and there's no switch for it.
+  const bpmCommunity = (doc, p) => {
+    const g = p.game, total = p.achievements.length, page = `${RA}/game/${g.id}`, others = current.community?.data, site = { user: g.title, avatarURL: g.iconURL };
+    const card = (className, open, key, by, ...body) => pressable(doc, `sra-tile ${className}`, open, key, ...body,
+      el(doc, "div", { class: "sra-tile-by" }, el(doc, "img", { src: by.avatarURL, alt: "" }), el(doc, "div", {}, by.user)));
+    const pic = (kind, src, caption) => el(doc, "div", { class: `sra-tile-pic ${kind}` }, el(doc, "img", { src, alt: "" }), el(doc, "img", { src, alt: "" }), el(doc, "div", {}, caption));
+    const picture = (shape, src, caption) => src && card(shape, () => openRA(g.raURL), `picture:${caption}`, site, pic("", src, caption));
+    const thumb = (x) => { if (!x.startsWith("<svg")) return el(doc, "img", { src: x, alt: "" }); const n = el(doc, "span"); n.innerHTML = x; return n; };
+    const tile = (kind, icon, title, text, by, url) => card("", () => openRA(url), url, by, el(doc, "div", { class: "sra-tile-kind" }, kind),
+      el(doc, "div", { class: "sra-tile-head" }, thumb(icon), el(doc, "div", { class: "sra-tile-title" }, title)), el(doc, "div", { class: "sra-tile-text" }, el(doc, "div", {}, text)));
+
+    // A long comment gets a wide or a tall card, in turn.
+    let long = 0;
+    const comments = (others?.comments ?? []).map((x) => card(`sra-said${x.text.length > 280 ? long++ % 2 ? " sra-tall" : " sra-wide" : ""}`, () => openRA(`${page}/comments`), `comment:${x.user}:${x.at}`, x,
+      el(doc, "div", { class: "sra-tile-kind" }, "Comment", el(doc, "span", {}, x.day)), el(doc, "div", { class: "sra-tile-text" }, el(doc, "div", {}, x.text.replace(/\s*\n\s*/g, "\n")))));
+    const masters = (others?.masters ?? []).slice(0, 6).map((x) => card("", () => openRA(`${RA}/user/${encodeURIComponent(x.user)}`), `master:${x.user}`, x, pic("sra-emblem sra-gold", x.avatarURL, `Mastered ${x.day}`)));
+    const best = allBoards(current.lb?.sets ?? []).filter((b) => b.top).slice(0, 8).map((b) => tile(b.kind === "time" ? "Best Time" : "Top Score", b.kind === "time" ? LB_TIME_SVG : LB_SCORE_SVG, b.title,
+      [el(doc, "strong", {}, b.top.score), b.description], b.top, b.url));
+    const colour = (r) => r.badgeURL.replace("_lock.png", ".png"), rarest = p.achievements.filter((r) => r.rarity != null).sort((x, y) => x.rarity - y.rarity)[0];
+    const pages = [others && !comments.length && tile("Comments", NEWS_SVG, `Comments on ${g.title}`, "Read what players say about this game, or add your own.", site, `${page}/comments`),
+      rarest && card("", () => openRA(achievementURL(rarest)), "rarest", { user: rarest.title, avatarURL: colour(rarest) }, pic("sra-emblem sra-pixels", colour(rarest), rarest.rarity ? `Rarest: ${rarest.rarity.toFixed(1)}% of players have it` : "Rarest: nobody has it yet")),
+      g.guideURL && tile("Community Guide", g.iconURL, `${g.title} guide`, "Tips for its achievements, written by players.", site, g.guideURL),
+      g.forumTopicId && tile("Discussion", NEWS_SVG, `${g.title} forum topic`, "Talk about the game and its achievements with other players.", site, `${RA}/forums/topic/${g.forumTopicId}`),
+      tile("Top Players", LB_SCORE_SVG, "Who has the most points", g.players ? `See the best of the ${num(g.players)} players on RetroAchievements.` : "See the best players on RetroAchievements.", site, `${page}/top-achievers`)].filter(Boolean);
+    // The set's badges as one panorama, in as many columns as they fill: [columns, badges].
+    const [columns, badges] = [[10, 40], [9, 36], [8, 24], [6, 18], [5, 10]].find(([, n]) => total >= n) ?? [];
+    const wall = columns && Object.assign(card("sra-pano", openPage, "wall", site, el(doc, "div", { class: "sra-tile-pic sra-wall", style: `grid-template-columns: repeat(${columns}, 1fr)` },
+      p.achievements.slice(0, badges).map((r) => el(doc, "img", { src: colour(r), alt: "" })), el(doc, "div", {}, `${total} achievements`))), { sraActions: { [BTN.OK]: "View My Achievements" } });
+    const box = picture("sra-tall", g.boxArtURL, "Box art");
+    // Some systems' boxes are square or lie flat.
+    box?.querySelector("img").addEventListener("load", (e) => { const shape = e.target.naturalWidth / e.target.naturalHeight; if (shape > 0.85) { box.classList.remove("sra-tall"); box.classList.toggle("sra-wide", shape > 1.2); } });
+    // One of each kind in turn, with a picture in every few; the grid fills the gaps the big ones leave.
+    const piles = [comments, masters, best, pages], cards = [];
+    for (let i = 0; i < Math.max(...piles.map((x) => x.length)); i++) cards.push(...piles.map((x) => x[i]).filter(Boolean));
+    [[0, picture("sra-wide", g.ingameURL, "In the game")], [1, wall], [5, box], [16, picture("sra-wide", g.titleURL, "Title screen")]].forEach(([at, x]) => x && cards.splice(at, 0, x));
+    return section(doc, "Community Content", ["AppDetailsSectionHasLabel"], el(doc, "div", { class: "sra-mosaic" }, cards));
+  };
 
   // The links a Steam game has to its store page, hub, discussions and guides, to the game's pages on RetroAchievements.
   const gameLinks = (p) => {
@@ -1197,6 +1256,34 @@
     const bar = el(doc, "div", { class: "sra-links", "data-sra-panel": "" }, gameLinks(p).map(([title, url]) => pressable(doc, "", () => openRA(url), url, title)));
     under.after(bar);
     return [bar];
+  };
+  // GAME INFO: Steam leaves a shortcut's box art alone under a notice that it knows nothing about the game. This fills the places a Steam
+  // game has beside it: the description, the developer to release date list, and the features.
+  const SUBSETS_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5-2.6-1.3L12 14.4l-7.4-3.7zM2 17l10 5 10-5-2.6-1.3L12 19.4l-7.4-3.7z"/></svg>';
+  const ROM_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M4 2h16v18h-3v2H7v-2H4zm3 3v7h10V5zm2 10v2h6v-2z"/></svg>';
+  const bpmInfo = (host, p) => {
+    const doc = host.ownerDocument, N = steamUI.classes("AssociationList", "GameDescription", "Portrait"), box = N.InnerContainer && host.querySelector(sel(N.InnerContainer));
+    if (!box) return [];
+    const notice = box.previousElementSibling;
+    if (notice) { notice.style.display = "none"; notice.setAttribute("data-sra-hid", ""); }
+    const g = p.game, total = p.achievements.length, points = p.achievements.reduce((n, r) => n + r.points, 0), subsets = p.subsets?.length ?? 0;
+    const about = [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points on RetroAchievements${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
+      g.players && `${num(g.players)} player${g.players === 1 ? " has" : "s have"} played this ${g.consoleName} game there.`].filter(Boolean).join(" ");
+    const rows = ["Developer", "Publisher", "Console", "Genre", "Released"].map((label) => g.details.find((d) => d.label === label)).filter(Boolean);
+    if (p.summary) rows.push({ label: "Points", value: pointsText(p) });
+    const feature = (label, icon) => { const n = el(doc, "div", {}, el(doc, "span"), label); n.firstChild.innerHTML = icon; return n; };
+    const nodes = [
+      el(doc, "div", { class: c(N, "Description", "SectionContainer"), "data-sra-panel": "" }, el(doc, "div", { class: c(N, "GameDescription") }, about)),
+      el(doc, "div", { class: c(N, "Stats", "SectionContainer"), "data-sra-panel": "" }, rows.map((d) => el(doc, "div", { class: c(N, "AssociationList") },
+        el(doc, "div", { class: c(N, "Label") }, d.label === "Released" ? "Release Date:" : `${d.label}:`), el(doc, "div", { class: c(N, "Association") }, el(doc, "span", { class: c(N, "Name") }, d.value))))),
+      el(doc, "div", { class: "sra-features", "data-sra-panel": "" },
+        total > 0 && feature("Achievements", '<img src="https://steamloopback.host/images/ico_achievements.png" alt="">'),
+        current.lb?.sets?.length > 0 && feature("Leaderboards", LB_SCORE_SVG),
+        subsets > 0 && feature("Subsets", SUBSETS_SVG),
+        !p.notice && !library.games.has(current.appid) && feature("Supported ROM", ROM_SVG)),
+    ];
+    box.append(...nodes);
+    return nodes;
   };
   const bpmLinks = (doc, p) => el(doc, "div", { "data-sra-panel": "", style: "margin-top: -16px" }, carousel(doc, gameLinks(p).map(([title, url]) => pressable(doc, "sra-solid", () => openRA(url), url, title))));
 

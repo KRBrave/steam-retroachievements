@@ -21,6 +21,9 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var details: [Detail]
         public var forumTopicId: Int?
         public var guideURL: String?
+        /// Everyone who has played it on RetroAchievements.
+        public var players: Int?
+        public var titleURL, ingameURL, boxArtURL: String?
     }
     /// The best award the user has for the game, and when they got it.
     public struct Award: Codable, Equatable, Sendable { public var kind: String; public var at: Int; public var day: String }
@@ -61,15 +64,16 @@ public enum PanelBuilder {
                                notice: notice(verification, emulatorName: emulatorName), consoleId: p.consoleId)
         if p.achievements.isEmpty { out.message = "No achievements for this game on RetroAchievements yet." }
 
-        let dateOnly = formatter(.medium, .none, timeZone, locale)
         let details: [(String, String?)] = [
             ("Console", p.consoleName), ("Developer", p.developer), ("Publisher", p.publisher), ("Genre", p.genre),
-            ("Released", p.released.flatMap { RADate.formatter.date(from: $0) }.map { dateOnly.string(from: $0) }),
+            ("Released", released(p, locale)),
         ]
         out.game = .init(id: p.id, title: p.title, consoleName: p.consoleName, iconURL: media + p.imageIcon,
                          raURL: "https://retroachievements.org/game/\(p.id)",
                          details: details.compactMap { label, value in value.flatMap { $0.isEmpty ? nil : .init(label: label, value: $0) } },
-                         forumTopicId: p.forumTopicId.flatMap { $0 > 0 ? $0 : nil }, guideURL: p.guideURL.flatMap { BridgeRouter.isAllowedExternalURL($0) ? $0 : nil })
+                         forumTopicId: p.forumTopicId.flatMap { $0 > 0 ? $0 : nil }, guideURL: p.guideURL.flatMap { BridgeRouter.isAllowedExternalURL($0) ? $0 : nil },
+                         players: p.numDistinctPlayers > 0 ? p.numDistinctPlayers : nil,
+                         titleURL: ActivityBuilder.image(p.imageTitle), ingameURL: ActivityBuilder.image(p.imageIngame), boxArtURL: ActivityBuilder.image(p.imageBoxArt))
         out.news = ActivityBuilder.news(p, timeZone: timeZone, locale: locale)
 
         let earned = { (a: RAAchievement) in a.dateEarnedHardcore ?? a.dateEarned }
@@ -125,6 +129,13 @@ public enum PanelBuilder {
         case .blocked: "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder."
         case .missing: "Can't find this game's ROM file."
         }
+    }
+
+    /// "Sep 13, 1985", "Sep 1985" or "1985", as much as RA knows. A calendar day, so it's read and written in UTC.
+    private static func released(_ p: RAGameProgress, _ locale: Locale) -> String? {
+        let f = formatter(.medium, .none, TimeZone(identifier: "UTC")!, locale)
+        if let template = ["month": "yMMM", "year": "y"][p.releasedAtGranularity ?? ""] { f.setLocalizedDateFormatFromTemplate(template) }
+        return p.released.flatMap(RADate.parse).map(f.string)
     }
 
     static func lastUpdated(_ d: Date) -> String {
