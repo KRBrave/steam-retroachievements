@@ -17,7 +17,7 @@
 ---
 
 <p align="center">
-  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: the activity feed on the left, RetroAchievements progress on the right">
+  <img src="docs/screenshots/rom-page.png" alt="A ROM's page in Steam's library: links to RetroAchievements under the play bar, the activity feed on the left, RetroAchievements progress on the right">
 </p>
 
 You play your retro games through Steam, but their achievements live on a website. Steam shows a dashed box saying it knows nothing about the game.
@@ -26,15 +26,19 @@ You play your retro games through Steam, but their achievements live on a websit
 
 | Big Picture: Your Stuff | Big Picture: Activity |
 |---|---|
-| ![The game's achievements in Big Picture mode, the focused one showing its name, description and rarity](docs/screenshots/big-picture.png) | ![Unlocks in Big Picture mode's activity feed, grouped by day](docs/screenshots/big-picture-activity.png) |
+| ![The game's achievements in Big Picture mode, the focused one showing its name, description and rarity](docs/screenshots/big-picture.png) | ![Unlocks and leaderboard scores in Big Picture mode's activity feed, grouped by day](docs/screenshots/big-picture-activity.png) |
+
+| Big Picture: Community | Big Picture: Game Info |
+|---|---|
+| ![A wall of cards in Big Picture mode: players' comments, who mastered the game, best times, the set's badges and the game's pictures](docs/screenshots/big-picture-community.png) | ![The game's box art, developer to release date, features and links to RetroAchievements in Big Picture mode](docs/screenshots/big-picture-game-info.png) |
 
 | Achievements page | Add Games |
 |---|---|
-| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the games found in a ROM folder, with a preview of how the picked one will look in Steam](docs/screenshots/add-games.png) |
+| ![All of the game's achievements, with unlock dates and rarity](docs/screenshots/achievements.png) | ![The Add Games dialog listing the games played on RetroAchievements, with a checkbox to show each one in the library and a preview of how the picked one looks in Steam](docs/screenshots/add-games.png) |
 
 | Games you've played, not installed yet | Names and artwork |
 |---|---|
-| ![The page of a game without a ROM: Steam's Install button and the game's achievements](docs/screenshots/install-button.png) | ![Picking a cover for a game in Add Games, with its name, sort name, wide cover, hero, logo and icon also editable](docs/screenshots/edit-artwork.png) |
+| ![The page of a game without a ROM: Steam's Install button, news about the game and its achievements](docs/screenshots/install-button.png) | ![Picking a cover for a game in Add Games, with its name, sort name, wide cover, hero, logo and icon also editable](docs/screenshots/edit-artwork.png) |
 
 | In-game menu: Achievements | In-game menu: Subsets |
 |---|---|
