@@ -83,6 +83,7 @@ public final class BridgeHandler: BridgeHandling {
                 artwork: SteamGridDB = SteamGridDB(), logFile: URL? = nil, home: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         self.services = services; self.actions = actions; self.push = push; self.installed = installed; self.hasher = hasher
         self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home
+        for (e, path) in savedEmulators() { EmulatorLaunch.remember(e, at: path) }
     }
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
@@ -494,6 +495,7 @@ public final class BridgeHandler: BridgeHandling {
             var saved = savedEmulators()
             saved[p.emulator] = path
             saveEmulators(saved)
+            EmulatorLaunch.remember(p.emulator, at: path)
         }
         return LocateEmulatorResult(path: resolved.path, error: resolved.error)
     }

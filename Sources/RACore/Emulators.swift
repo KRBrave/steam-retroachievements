@@ -281,9 +281,20 @@ public struct EmulatorLaunch: Equatable, Sendable {
         return best?.value
     }
 
-    /// Unified name matcher shared with on-disk emulator detection.
+    private static let locatedLock = NSLock()
+    /// Programs the user picked with Locate…, whose names may say nothing about the emulator.
+    nonisolated(unsafe) private static var located: [String: Emulator] = [:]
+
+    private static func locatedKey(_ path: String) -> String { path.replacingOccurrences(of: "\\", with: "/").lowercased() }
+
+    /// Has the games of a located emulator recognized by its path, until the app quits.
+    static func remember(_ emulator: Emulator, at path: String) {
+        locatedLock.withLock { located[locatedKey(path)] = emulator }
+    }
+
+    /// Unified name matcher shared with on-disk emulator detection, plus the programs the user located.
     static func match(_ path: String) -> Emulator? {
-        EmulatorFinder.match(path)
+        EmulatorFinder.match(path) ?? locatedLock.withLock { located[locatedKey(path)] }
     }
 
     /// Shell-style splitting: double quotes, single quotes and (unless turned off) backslash escapes.
