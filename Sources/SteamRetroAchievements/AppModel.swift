@@ -110,7 +110,13 @@ import WinSDK
         steam.start()  // also while signed out: the Steam panel then shows the sign-in prompt
         Log.info("launched")
         Task {
-            guard let found = await UpdateChecker.newerRelease() else { return }
+            // Again every few hours: at login the network is often not up yet, and the app then runs for weeks.
+            var release = await UpdateChecker.newerRelease()
+            while release == nil {
+                try? await Task.sleep(for: .seconds(3 * 3600))
+                release = await UpdateChecker.newerRelease()
+            }
+            guard let found = release else { return }
             update = found
             Log.info("update available: \(found.version) \(found.page)")
             #if os(Windows)
@@ -131,13 +137,14 @@ import WinSDK
     /// nil on success, otherwise the error text for the Settings dialog.
     func signIn(username: String, apiKey: String) async -> String? {
         let c = RACredentials(username: username.trimmingCharacters(in: .whitespaces), apiKey: apiKey.trimmingCharacters(in: .whitespaces))
-        do {
-            try await RAClient(credentials: c).checkCredentials()
-            try CredentialStore.save(c)
-        } catch RAError.badCredentials {
+        do { try await RAClient(credentials: c).checkCredentials() } catch RAError.badCredentials {
             return "Couldn't sign in. Check your username and Web API key."
         } catch {
             return "Couldn't reach RetroAchievements. Try again in a moment."
+        }
+        do { try CredentialStore.save(c) } catch {
+            Log.error("saving the sign-in: \(error)")
+            return "Couldn't save your sign-in on this computer. The log has the details."
         }
         credentials = c
         services = Services(credentials: c, dataDirectory: AppPaths.data)

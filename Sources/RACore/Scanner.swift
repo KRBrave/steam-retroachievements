@@ -106,7 +106,7 @@ public struct Installed: Sendable {
         if e == .pcsx2 { names.append("PCSX2-Qt") }  // EmuDeck's folder
         var dirs: [String] = []
         if e == .retroarch {
-            dirs.append("C:\(sep)RetroArch-Win64")
+            dirs.append("\(env["SystemDrive"] ?? "C:")\(sep)RetroArch-Win64")
             dirs += steamLibraries.map { $0 + "\(sep)steamapps\(sep)common\(sep)RetroArch" }
         }
         let roots = [env["ProgramFiles"], env["ProgramFiles(x86)"], env["LOCALAPPDATA"].map { $0 + "\(sep)Programs" },
@@ -139,7 +139,9 @@ public enum EmulatorPreference {
 }
 
 public struct Scanner: Sendable {
-    static let skipped: Set<String> = ["txt", "nfo", "jpg", "jpeg", "png", "pdf", "sav", "srm", "state", "cfg", "xml", "dat"]
+    static let skipped: Set<String> = ["txt", "nfo", "jpg", "jpeg", "png", "pdf", "sav", "srm", "state", "cfg", "xml", "dat",
+                                       "gif", "webp", "bmp", "mp4", "json", "html", "htm", "url", "lnk", "ini", "db", "log",
+                                       "auto", "rtc", "sub", "ips", "bps", "ups", "xdelta"]  // auto: RetroArch's game.state.auto
     let installed: Installed
     let hasher: Fingerprinting
 
@@ -350,7 +352,7 @@ public struct Scanner: Sendable {
         let fallbackTrackExts: Set<String> = ["bin", "raw", "img"]
         return files.filter { u in
             let ext = u.pathExtension.lowercased()
-            guard !ext.isEmpty, !Self.skipped.contains(ext) else { return false }
+            guard !ext.isEmpty, !Self.skipped.contains(ext), !ext.hasPrefix("state") else { return false }  // game.state1
             let stdPath = u.standardizedFileURL.path
             let folderKey = u.deletingLastPathComponent().standardizedFileURL.path
             if fallbackM3UFolders.contains(folderKey) && ext != "m3u" { return false }

@@ -96,7 +96,7 @@ public struct RomHasher: Fingerprinting {
                     return body(&it)
                 }
             }
-            if ext == "7z" { return failed }  // hashing the archive's own bytes would give a wrong hash
+            return failed  // hashing the archive's own bytes would give a wrong hash
         }
         if ext == "rvz" {
             guard consoleId == nil || consoleId == Self.gameCube else { return failed }
