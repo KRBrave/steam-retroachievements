@@ -113,6 +113,7 @@ private func makeApp(_ dir: URL, _ appName: String, exeName: String? = nil) -> U
     touch(driveD, "Games/Emulators/Too/Deep/Folder/pcsx2-qt.exe")
 
     let env = [
+        "SystemDrive": root.path,  // not this computer's own C:\RetroArch-Win64
         "ProgramFiles": programFiles.path,
         "ProgramFiles(x86)": programFiles.path,
         "LOCALAPPDATA": localAppData.path,

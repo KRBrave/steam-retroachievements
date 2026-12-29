@@ -137,24 +137,35 @@ public final class CachedRA: RAProviding {
     let client: RAProviding
     let cache: DiskCache
     let now: @Sendable () -> Date
+    private let lock = NSLock()
+    /// Each list read from disk once: they run to megabytes, and matching one shortcut asks for the same one several times.
+    private var lists: [Int: (value: [RAGameListEntry], savedAt: Date)] = [:]
 
     public init(client: RAProviding, cache: DiskCache, now: @escaping @Sendable () -> Date = { Date() }) {
         self.client = client; self.cache = cache; self.now = now
     }
 
     public func gameList(consoleId: Int) async throws -> [RAGameListEntry] {
-        let key = "gamelist-\(consoleId)"
-        if let hit = cache.get(key, as: [RAGameListEntry].self), now().timeIntervalSince(hit.savedAt) < Self.gameListMaxAge {
+        if let hit = savedList(consoleId), now().timeIntervalSince(hit.savedAt) < Self.gameListMaxAge {
             return hit.value
         }
         do {
             let list = try await client.gameList(consoleId: consoleId)
-            cache.put(key, list, savedAt: now())
+            let savedAt = now()
+            cache.put("gamelist-\(consoleId)", list, savedAt: savedAt)
+            lock.withLock { lists[consoleId] = (list, savedAt) }
             return list
         } catch {
             // RA down: an old list still matches games better than nothing.
-            if let stale = cache.get(key, as: [RAGameListEntry].self) { return stale.value }
+            if let stale = savedList(consoleId) { return stale.value }
             throw error
+        }
+    }
+
+    private func savedList(_ consoleId: Int) -> (value: [RAGameListEntry], savedAt: Date)? {
+        lock.withLock {
+            if lists[consoleId] == nil { lists[consoleId] = cache.get("gamelist-\(consoleId)", as: [RAGameListEntry].self) }
+            return lists[consoleId]
         }
     }
 

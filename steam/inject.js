@@ -353,7 +353,7 @@
   .sra-info { display: flex; flex-direction: column; gap: 12px; padding: 16px; font-size: 13px; color: #c6d4df; }
   .sra-info .sra-notice { margin: 0; }
   .sra-info .sra-actions { margin: 0; }
-  .sra-message { padding: 16px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+  .sra-message { font-size: 14px; line-height: 1.4; color: #c6d4df; padding: 16px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }  /* Steam sets the column's own size to 0 */
   .sra-stat { cursor: pointer; }
   .sra-btn.sra-addgames { margin-left: 8px; background: none; color: #8b929b; font-size: 12px; padding: 4px 6px; }
   .sra-btn.sra-addgames:hover { background: none; color: #fff; }
@@ -443,7 +443,7 @@
   .sra-match { min-height: 36px; }
   .sra-match .sra-row-main { color: white; }
   .sra-edit-actions { border-top: 1px solid #ffffff1c; padding-top: 14px; margin-top: auto; }
-  .sra-editor { gap: 7px; padding-block: 10px; }
+  .sra-editor { gap: 7px; padding-block: 10px; } .sra-editor > .sra-line:last-child { flex-wrap: wrap; }
   .sra-art-tabs { display: flex; gap: 5px; }
   .sra-art-tab { flex: 1; background: #ffffff0d; border: 0; color: #dce6ef; font: inherit; padding: 9px 3px; cursor: pointer; border-radius: 2px; }
   .sra-art-tab:hover { background: #ffffff26; } .sra-art-tab[aria-pressed=true] { color: white; background: #206493; box-shadow: inset 0 -3px #67c1f5; }
@@ -782,9 +782,9 @@
     doc.body.append(hoverCard);
     try { hoverCard.showPopover(); } catch (_) {}   // top layer, above Steam's own stacking contexts
     hoverCard.style.display = "block";
-    const r = target.getBoundingClientRect(), w = pos.getBoundingClientRect().width || 320;
-    pos.style.left = `${Math.max(8, Math.min(r.left, doc.defaultView.innerWidth - w - 8))}px`;
-    pos.style.top = `${r.bottom + 8}px`;
+    const r = target.getBoundingClientRect(), { width: w, height: h } = pos.getBoundingClientRect(), win = doc.defaultView;
+    pos.style.left = `${Math.max(8, Math.min(r.left, win.innerWidth - (w || 320) - 8))}px`;
+    pos.style.top = `${r.bottom + 8 + h > win.innerHeight ? Math.max(8, r.top - 8 - h) : r.bottom + 8}px`;  // above when there's no room below
   };
   const hideCard = () => { hoverCard?.remove(); hoverCard = null; };
 
@@ -968,6 +968,7 @@
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings() }, "Sign In"),
       !current?.bpm && p.state === "notMatched" && el(doc, "button", { class: steamButton, onclick: () => openChooser(p.consoleId) }, "Choose game"),
+      !current?.bpm && p.state === "error" && el(doc, "button", { class: steamButton, onclick: () => load(current.appid, "getPanel") }, "Try Again"),
       !current?.bpm && !library.games.has(current?.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork")));
 
   const render = (payload) => {
@@ -1313,7 +1314,7 @@
       if (current?.appid !== appid || current.lb !== lb) return;
       lb.sets = sets.map((s) => ({ ...s, name: lbSetName(p, s.gameId) })).filter((s) => s.boards.length);
       if (current.payload) render(current.payload);
-    }), (e) => log("error", `leaderboards: ${e?.message ?? e}`));
+    }), (e) => { if (current?.lb === lb) current.lb = null; log("error", `leaderboards: ${e?.message ?? e}`); });  // the next draw asks again
   };
   const allBoards = (sets) => sets.flatMap((s) => s.boards.map((b) => ({ ...b, setName: s.name, gameId: s.gameId })));
 
@@ -1362,7 +1363,7 @@
 
   // Steam's achievements page in Big Picture, and the same page in Game Mode's in-game menu: a strip of boards under the
   // summary, and under it the focused board's standings: your score, the place above yours, the top three and your neighbours.
-  const stripData = new Map();  // appid → { sets } once loaded, {} while loading
+  const stripData = new Map();  // appid → { sets } once loaded, {} while loading, { retry } after a failure: when to ask again
   const strip = { node: null, cleanups: [], appid: null };
   const steamBrowser = (url) => SteamClient.URL.ExecuteSteamURL(`steam://openurl/${url}`);
   const removeStrip = () => {
@@ -1374,16 +1375,17 @@
   const stripSets = (appid) => {
     if (current?.appid === appid && current.lb?.sets) return current.lb.sets;
     const hit = stripData.get(appid);
-    if (hit) return hit.sets;
+    if (hit && !(Date.now() >= hit.retry)) return hit.sets;
     stripData.set(appid, {});
     (async () => {
       const shortcut = await steamUI.shortcut(appid);
       if (!shortcut.exe) return stripData.delete(appid);  // details not in yet: next tick asks again
       const panel = await call("getPanel", { shortcut }, 180000);
+      if (panel?.state === "error") throw new Error(panel.message);
       if (panel?.state !== "matched") return stripData.set(appid, { sets: [] });
       const sets = await call("leaderboards", { gameIds: lbGameIds(panel), fresh: lbFresh.delete(appid) }, 90000);
       stripData.set(appid, { sets: sets.map((s) => ({ ...s, name: lbSetName(panel, s.gameId) })).filter((s) => s.boards.length) });
-    })().catch((e) => { stripData.delete(appid); log("error", `leaderboards strip: ${e?.message ?? e}`); });
+    })().catch((e) => { stripData.set(appid, { retry: Date.now() + 30000 }); log("error", `leaderboards strip: ${e?.message ?? e}`); });
     return undefined;
   };
   const standingRow = (doc, e) => el(doc, "div", { class: "sra-lb-tr" + (e.isMe ? " sra-lb-me" : "") + (e.rank <= 3 ? ` sra-lb-top${e.rank}` : "") },
@@ -1425,12 +1427,11 @@
     removeStrip();
     const sets = stripSets(appid);
     if (!sets?.length) return;
-    // Steam's page column: the header, then the toggles and the list; the strip goes between them.
-    const toggle = [...doc.querySelectorAll("span, div")].find((n) => n.childElementCount === 0 && n.textContent.trim() === "Show Global Stats");
-    const heading = steamUI.findClass(doc, "SummaryHeading");
-    let anchor = toggle;
-    while (anchor?.parentElement && heading && !anchor.parentElement.contains(heading)) anchor = anchor.parentElement;
-    if (!anchor?.parentElement || !heading) return;
+    // Steam's page column: the header, then the block with the toggles, the search box and the list; the strip goes between them.
+    let header = steamUI.findClass(doc, "SummaryHeading"), anchor = null;
+    for (; header && !anchor; header = header.parentElement)
+      for (let n = header.nextElementSibling; n && !anchor; n = n.nextElementSibling) if (n.querySelector("input[type=text]")) anchor = n;
+    if (!anchor) return;
     ensureStyle(doc);
     const boards = allBoards(sets).sort((a, b) => placing(a) - placing(b));
     const detail = el(doc, "div", { class: "sra-lb-detail" });
@@ -1471,11 +1472,11 @@
         label, el(doc, "span", { class: "sra-lb-count" }, num(n)))));
     const drawList = () => {
       const shown = visible(), groups = sets.length > 1 ? sets.map((s) => [s.name, shown.filter((b) => b.gameId === s.gameId)]) : [[null, shown]];
-      list.replaceChildren(...groups.flatMap(([name, bs]) => bs.length ? [name && el(doc, "div", { class: "sra-lb-group" }, name), ...bs.map((b) =>
+      list.replaceChildren(...[...groups.flatMap(([name, bs]) => bs.length ? [name && el(doc, "div", { class: "sra-lb-group" }, name), ...bs.map((b) =>
         el(doc, "div", { class: "sra-lb-item" + (b === st.selected ? " sra-lb-on" : ""), role: "option", "aria-selected": String(b === st.selected), onclick: () => select(b) },
           lbIcon(doc, b.kind), el(doc, "div", { class: "sra-lb-row-main" }, el(doc, "div", { class: "sra-lb-row-title" }, b.title),
             el(doc, "div", { class: "sra-lb-row-sub" }, b.mine ? [rankText(b.mine.rank), b.topPercent && `Top ${b.topPercent}%`].filter(Boolean).join(" · ") : b.top ? `Record ${b.top.score}` : "No entries"))))] : []),
-        shown.length ? null : el(doc, "div", { class: "sra-muted sra-lb-empty" }, st.filter === "ranked" && !st.query ? "You haven't set a score on any of these yet." : "No leaderboards match."));
+        !shown.length && el(doc, "div", { class: "sra-muted sra-lb-empty" }, st.filter === "ranked" && !st.query ? "You haven't set a score on any of these yet." : "No leaderboards match.")].filter(Boolean));
       list.querySelector(".sra-lb-on")?.scrollIntoView({ block: "nearest" });
     };
     const select = (b) => { if (!b) return; st.selected = b; drawList(); drawBoard(); };
@@ -1605,7 +1606,9 @@
       }
       close();
     });
-    const node = el(doc, "div", { class: "sra-overlay", onclick: (e) => { if (e.target === node) close(); } },
+    // A click outside closes it, but not a drag that starts inside, like selecting a field's text and letting go out here.
+    let pressed = null;
+    const node = el(doc, "div", { class: "sra-overlay", onmousedown: (e) => { pressed = e.target; }, onclick: (e) => { if (e.target === node && pressed === node) close(); } },
       el(doc, "div", { class: "sra-dialog" },
         el(doc, "div", { class: "sra-dialog-head" }, title, el(doc, "button", { class: "sra-btn", onclick: () => close() }, "Close")),
         ...body));
@@ -1620,7 +1623,11 @@
     const doc = steamUI.doc();
     if (!doc || !current) return;
     const appid = current.appid, shortcut = current.shortcut;
-    const consoles = await call("consoles");
+    let consoles;
+    try { consoles = await call("consoles", {}, 5000); } catch (e) {
+      overlay(doc, "Choose game", el(doc, "div", { class: "sra-dialog-body" }, notRunning(doc, () => openChooser(consoleId))));
+      throw e;
+    }
     const select = el(doc, "select", {}, el(doc, "option", { value: "" }, "Choose a console"),
       consoles.map((c) => el(doc, "option", { value: String(c.id) }, c.name)));
     if (consoleId) select.value = String(consoleId);
@@ -1628,11 +1635,16 @@
     const results = el(doc, "div", { class: "sra-dialog-body" });
     let timer = null, seq = 0;
     const search = safe(async () => {
-      const mine = ++seq;
-      results.replaceChildren();
-      if (!select.value) return;
-      const hits = await call("searchGames", { consoleId: Number(select.value), query: input.value });
+      const mine = ++seq, say = (text, className = "sra-muted") => results.replaceChildren(el(doc, "div", { class: className }, text));
+      if (!select.value) return results.replaceChildren();
+      say("Searching…");
+      let hits;
+      try { hits = await call("searchGames", { consoleId: Number(select.value), query: input.value }); } catch (e) {
+        if (mine === seq) say("Couldn't get the list of games. Try again in a moment.", "sra-error");
+        throw e;
+      }
       if (mine !== seq) return;
+      if (!hits.length) return say(input.value.trim() ? "No games found with this name." : "RetroAchievements has no games for this console yet.");
       results.replaceChildren(...hits.map((g) => el(doc, "div", { class: "sra-row sra-pick", onclick: async () => {
         let payload;
         try {
@@ -1920,7 +1932,15 @@
   let pendingOpen = null;
   const desktopDoc = () => { const s = steamUI.surface(); return s && !s.bpm ? s.doc : null; };
   const head = (doc, text) => el(doc, "div", { class: "sra-head" }, text);
-  const signedInChanged = () => { forgetLibrary(); syncPlaytimes(); syncLibrary(); if (current) { current.payload = current.community = current.lb = null; load(current.appid, "getPanel"); } };
+  // Nothing of the last account's stays: not in Steam's own achievement stores, nor in a reply still on its way (`load` checks for the page it was for).
+  const signedInChanged = () => {
+    for (const id of steamAchievements.keys()) feedSteam(id, null);
+    [stripData, sessions, lbFresh].forEach((kept) => kept.clear());
+    forgetLibrary();
+    syncPlaytimes();
+    syncLibrary();
+    if (current) { current = { ...current, payload: null, community: null, lb: null }; load(current.appid, "getPanel"); }
+  };
 
   // navigator.clipboard exists in Steam's desktop window (checked 2026-11-09) but needs that window focused; execCommand is the fallback.
   const copyText = async (doc, area) => {
@@ -1957,7 +1977,8 @@
           if (!user.value.trim() || !key.value.trim()) { error.textContent = "Enter your username and Web API key."; return; }
           submit.disabled = true;
           error.textContent = "";
-          const r = await call("signIn", { username: user.value, apiKey: key.value }).finally(() => { submit.disabled = false; });
+          const r = await call("signIn", { username: user.value, apiKey: key.value }, 60000)
+            .catch(() => ({ error: "Steam RetroAchievements isn't answering. Open the app, then try again." })).finally(() => { submit.disabled = false; });
           if (r.error) { error.textContent = r.error; return; }
           signedInChanged();
           draw();
@@ -2038,7 +2059,8 @@
       const uninstall = el(doc, "div", { class: "sra-actions" });
       const ask = () => uninstall.replaceChildren(
         el(doc, "span", { class: "sra-muted" }, "This turns off Steam's debug switch and deletes your saved sign-in and cached data. On a Mac it also moves the app to the Trash; elsewhere, delete the program's folder afterwards. Games it added stay in your library. Restart Steam when it's done."),
-        el(doc, "button", { class: "sra-btn sra-danger", onclick: async () => { await call("uninstall"); indexedDB.deleteDatabase(LIBRARY_EDITS_DB); window.__sra.dispose(); } }, "Uninstall"),
+        el(doc, "button", { class: "sra-btn sra-danger", onclick: async () => { await call("uninstall"); indexedDB.deleteDatabase(LIBRARY_EDITS_DB); window.__sra.dispose();
+          Object.keys(localStorage).filter((name) => name.startsWith("sra-")).forEach((name) => localStorage.removeItem(name)); } }, "Uninstall"),
         el(doc, "button", { class: "sra-link", onclick: () => reset() }, "Cancel"));
       const reset = () => uninstall.replaceChildren(el(doc, "button", { class: "sra-btn", onclick: ask }, "Uninstall…"));
       reset();
@@ -2682,9 +2704,13 @@
   let playtimeRetry = null;
   const retryPlaytimes = () => { clearTimeout(playtimeRetry); playtimeRetry = setTimeout(() => syncPlaytimes(), 60000); };
   const syncPlaytimes = safe(async (only) => {
-    let rows;
-    try { rows = (await call("playtimes", { shortcuts: only ? [only] : await listShortcuts() }, 600000)) ?? []; } catch (e) { retryPlaytimes(); throw e; }
-    if (!only) for (const id of playtimes.keys()) if (!rows.some((r) => r.appid === id)) rows.push({ appid: id, minutes: 0, lastPlayed: 0, twoWeeks: 0 });
+    let rows, unread;  // Steam didn't give the unread ones' details in time: they keep what they have
+    try {
+      const shortcuts = only ? [only] : await listShortcuts();
+      unread = new Set(shortcuts.filter((s) => !s.exe).map((s) => s.appid));
+      rows = (await call("playtimes", { shortcuts }, 600000)) ?? [];
+    } catch (e) { retryPlaytimes(); throw e; }
+    if (!only) for (const id of playtimes.keys()) if (!unread.has(id) && !rows.some((r) => r.appid === id)) rows.push({ appid: id, minutes: 0, lastPlayed: 0, twoWeeks: 0 });
     if (rows.some((r) => r.failed)) retryPlaytimes();
     for (const r of rows) if (!r.failed) applyPlaytime(r);
     for (const r of rows) if (r.total === undefined) playtimes.delete(r.appid);  // put back to none once; Steam's own answer from then on
@@ -3149,14 +3175,14 @@
 
   // ---------------------------------------------------------------- navigation
   const load = safe(async (appid, method) => {
-    const shortcut = await steamUI.shortcut(appid);
-    if (current?.appid !== appid) return;
+    const page = current, shortcut = await steamUI.shortcut(appid);
+    if (current !== page || page?.appid !== appid) return;
     // Steam's details didn't arrive in time: try the page again on the next tick rather than calling it "not an emulator".
     if (!shortcut.exe) { lastAppid = null; return; }
     current.shortcut = shortcut;
     // The first match of a disc image can take a while (hashing, game lists): say so after 20 s, but keep waiting for the reply.
     const slow = setTimeout(safe(() => {
-      if (current?.appid === appid && !current.payload) render({ state: "error", message: "Couldn't reach RetroAchievements.", achievements: [] });
+      if (current === page && !page.payload) render({ state: "error", message: "Couldn't reach RetroAchievements.", achievements: [] });
     }), 20000);
     let payload;
     try {
@@ -3167,7 +3193,7 @@
     } finally {
       clearTimeout(slow);
     }
-    if (current?.appid === appid) render(payload);   // drop replies for a page we've left
+    if (current === page) render(payload);   // drop replies for a page we've left, or for an account that signed out
   });
 
   let lastDoc = null, lastAppid = null;
@@ -3291,6 +3317,7 @@
           const shortcut = await steamUI.shortcut(appid);
           if (!shortcut.exe) continue;  // Steam's details didn't arrive in time: ask again next round
           const panel = await call("getPanel", { shortcut }, 180000);
+          if (panel?.state === "error") throw new Error(panel.message);  // RA is unreachable: ask again, or the whole session has no toasts
           s.matched = panel?.state === "matched";
           if (!s.matched) continue;
           s.gameIds = lbGameIds(panel);

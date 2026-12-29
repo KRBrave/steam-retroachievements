@@ -139,7 +139,7 @@ public enum PanelBuilder {
     }
 
     static func lastUpdated(_ d: Date) -> String {
-        "Last updated " + formatter(.none, .short, .current, .current).string(from: d)
+        "Last updated " + formatter(Calendar.current.isDateInToday(d) ? .none : .medium, .short, .current, .current).string(from: d)
     }
 
     /// The activity feed's day headings: "August 31", with the year when it isn't this one.

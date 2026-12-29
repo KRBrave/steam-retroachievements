@@ -9,10 +9,28 @@ public struct Services: Sendable {
     let client: RAClient
 
     public init(credentials: RACredentials, dataDirectory: URL, transport: HTTPTransport = URLSessionTransport()) {
+        Self.forgetOtherAccount(credentials.username, in: dataDirectory)
         client = RAClient(credentials: credentials, transport: transport)
         ra = CachedRA(client: client, cache: DiskCache(directory: dataDirectory.appendingPathComponent("cache")))
         matcher = Matcher(ra: ra, hasher: RomHasher(), store: MatchStore(file: dataDirectory.appendingPathComponent("matches.json")))
         playtimeHistory = PlaytimeHistory(file: dataDirectory.appendingPathComponent("playtime.json"))
+    }
+
+    /// Saved progress, leaderboards and playtime are one RA account's: another one signing in here must not be shown them.
+    /// Without a note of whose they are (an older version's data), they're the signed-in user's.
+    private static func forgetOtherAccount(_ username: String, in data: URL) {
+        let fm = FileManager.default, note = data.appendingPathComponent("account.txt"), name = username.lowercased()
+        let saved = try? String(contentsOf: note, encoding: .utf8)
+        guard saved != name else { return }
+        if saved != nil {
+            let cache = data.appendingPathComponent("cache")
+            for file in (try? fm.contentsOfDirectory(atPath: cache.path)) ?? [] where ["progress-", "leaderboards-", "masters-"].contains(where: file.hasPrefix) {
+                try? fm.removeItem(at: cache.appendingPathComponent(file))
+            }
+            try? fm.removeItem(at: data.appendingPathComponent("playtime.json"))
+        }
+        try? fm.createDirectory(at: data, withIntermediateDirectories: true)
+        try? Data(name.utf8).write(to: note, options: .atomic)
     }
 }
 
@@ -583,6 +601,8 @@ public final class BridgeHandler: BridgeHandling {
         }
         var out: [Playtime] = []
         for shortcut in shortcuts {
+            // Signed out or switched account meanwhile: a long sync must not save the old account's progress for the new one.
+            guard await services()?.ra === s.ra else { throw BridgeError.signedOut }
             let failed = Playtime(appid: shortcut.appid, failed: true)
             let resolution: Resolution
             do { resolution = try await s.matcher.resolve(shortcut) } catch { out.append(failed); continue }
@@ -645,9 +665,9 @@ public final class BridgeHandler: BridgeHandling {
         let cachedPayload = cached.map { build($0.value, subsetIds.compactMap { s.ra.cachedProgress(gameId: $0)?.value }, stale: true, savedAt: $0.savedAt) }
 
         if let cachedPayload, !fresh {
-            let push = push, actions = actions, appid = shortcut.appid
+            let push = push, actions = actions, appid = shortcut.appid, services = services  // the account can change before the push
             Task {
-                guard let payload = try? await fetch(), let json = try? Self.encoder.encode(payload) else { return }
+                guard let payload = try? await fetch(), await services()?.ra === s.ra, let json = try? Self.encoder.encode(payload) else { return }
                 actions.log("info", "pushing fresh progress for \(gameId)")
                 await push("window.__sra.update({\"appid\":\(appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
             }

@@ -133,7 +133,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     private var lastMarkerError: String?
 
     private func tick() {
-        guard !ticking else { return }
+        guard !ticking, poller?.isCancelled != true else { return }  // stopped: a connection that ends now must not put the marker back
         guard state != .connected else {
             ticksSinceCheck += 1
             if ticksSinceCheck >= Self.healthInterval { ticksSinceCheck = 0; checkHealth() }
