@@ -109,22 +109,7 @@ import WinSDK
         steam.onStateChange?(steam.state)
         steam.start()  // also while signed out: the Steam panel then shows the sign-in prompt
         Log.info("launched")
-        Task {
-            // Again every few hours: at login the network is often not up yet, and the app then runs for weeks.
-            var release = await UpdateChecker.newerRelease()
-            while release == nil {
-                try? await Task.sleep(for: .seconds(3 * 3600))
-                release = await UpdateChecker.newerRelease()
-            }
-            guard let found = release else { return }
-            update = found
-            Log.info("update available: \(found.version) \(found.page)")
-            #if os(Windows)
-            Tray.update.withLock { $0 = found }
-            #elseif os(Linux)
-            AppModel.notify("Steam RetroAchievements \(found.version) is out", found.page.absoluteString)
-            #endif
-        }
+        // No update check in this fork: an upstream release would replace the trophy support.
     }
 
     #if os(Windows)

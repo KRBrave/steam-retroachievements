@@ -300,13 +300,13 @@ public final class BridgeHandler: BridgeHandling {
             guard let s = await services() else { return try encode([LeaderboardSet]()) }
             // The game's own boards, then each subset's; a subset RA can't answer for is left out rather than failing the rest.
             var sets: [LeaderboardSet] = []
-            for (i, id) in p.gameIds.prefix(20).enumerated() {
+            for (i, id) in p.gameIds.filter({ $0 > 0 }).prefix(20).enumerated() {
                 do { sets.append(try await s.leaderboards(gameId: id, fresh: p.fresh ?? false)) } catch { if i == 0 { throw error } }
             }
             return try encode(sets)
         case "activity":
             let p = try d.decode(ActivityParams.self, from: params)
-            guard let s = await services() else { return try encode(CommunityActivity()) }
+            guard p.gameId > 0, let s = await services() else { return try encode(CommunityActivity()) }
             return try encode(await s.activity(gameId: p.gameId, masters: p.masters, comments: p.comments, news: p.news))
         case "leaderboardEntries":
             let p = try d.decode(EntriesParams.self, from: params)
@@ -316,7 +316,7 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(BestsParams.self, from: params)
             guard let s = await services() else { return try encode([LeaderboardBest]()) }
             // A minute before `since` allows for clock drift, as with unlocks.
-            return try encode(try await s.leaderboardBests(gameIds: Array(p.gameIds.prefix(20)), since: Date(timeIntervalSince1970: p.since - 60)))
+            return try encode(try await s.leaderboardBests(gameIds: Array(p.gameIds.filter { $0 > 0 }.prefix(20)), since: Date(timeIntervalSince1970: p.since - 60)))
         case "artworkMatch":
             let p = try d.decode(ArtworkMatchParams.self, from: params)
             return try encode(try await artworkMatch(p))
@@ -627,6 +627,8 @@ public final class BridgeHandler: BridgeHandling {
     }
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
+        // RPCS3 and shadPS4 trophies are local files: no RetroAchievements sign-in or network needed.
+        if let trophies = LocalTrophies.panel(for: shortcut) { return trophies }
         guard let s = await services() else { return PanelBuilder.signedOut() }
         if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {
             return await payload(for: .matched(gameId: gameId, consoleId: consoleId, verification: .verified), shortcut, s, fresh: fresh)
