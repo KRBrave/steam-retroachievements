@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 @testable import SteamBridge
+#if os(Windows)
+import WinSDK
+#endif
 #if canImport(JavaScriptCore)
 import JavaScriptCore
 
@@ -129,6 +132,23 @@ func markerRemovalContinuesPastFailures() throws {
     let started = try #require(found.launched)
     #expect(started <= Date() && started > Date() - 3600)
     #expect(!SteamConnection.runningProgram("no-such-program-\(UUID().uuidString).exe").running)
+}
+#endif
+
+@Test func windowsRunCommandHasBackslashes() {
+    #expect(windowsRunCommand("C:/My Apps/SRA/a.exe") == #""C:\My Apps\SRA\a.exe""#)
+}
+
+#if os(Windows)
+/// The check Windows does on a Run value at login: one it refuses is skipped without a word.
+@Test func windowsAcceptsTheRunCommand() {
+    func accepted(_ command: String) -> Bool {
+        var program: PWSTR?, line: PWSTR?, parameters: PWSTR?
+        defer { for text in [program, line, parameters] { CoTaskMemFree(text) } }
+        return command.withCString(encodedAs: UTF16.self) { SHEvaluateSystemCommandTemplate($0, &program, &line, &parameters) } == 0
+    }
+    #expect(accepted(windowsRunCommand("C:/Windows/System32/reg.exe")))
+    #expect(!accepted(#""C:/Windows/System32/reg.exe""#))
 }
 #endif
 

@@ -20,19 +20,16 @@ enum LoginItem {
     static var isEnabled: Bool { runProcess(reg, ["query", key, "/v", name]).status == 0 }
 
     static func set(_ on: Bool) throws {
-        let args = on ? ["add", key, "/v", name, "/t", "REG_SZ", "/d", "\"\(AppPaths.executable)\"", "/f"] : ["delete", key, "/v", name, "/f"]
+        let args = on ? ["add", key, "/v", name, "/t", "REG_SZ", "/d", windowsRunCommand(AppPaths.executable), "/f"] : ["delete", key, "/v", name, "/f"]
         if runProcess(reg, args).status != 0, isEnabled != on { throw CocoaError(.fileWriteUnknown) }
     }
 
-    /// Whether the Run value starts this copy of the program, rather than one in another folder (an older version's).
+    /// Whether the Run value starts this copy of the program, rather than one in another folder (an older version's),
+    /// or nothing: up to 0.1.18 it was written with forward slashes, so those have to count as different.
     static var startsThisCopy: Bool {
         let out = runProcess(reg, ["query", key, "/v", name]).output
         let value = out.components(separatedBy: "REG_SZ").dropFirst().first ?? ""
-        // Paths take either slash and any case on Windows.
-        func normal(_ s: String) -> String {
-            s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(["\""])).replacingOccurrences(of: "\\", with: "/").lowercased()
-        }
-        return normal(value) == normal(AppPaths.executable)
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == windowsRunCommand(AppPaths.executable).lowercased()
     }
 }
 #else
