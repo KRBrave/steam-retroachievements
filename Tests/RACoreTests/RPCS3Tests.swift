@@ -101,7 +101,8 @@ func iso(_ files: [String: Data], long: Bool = false) -> Data {
         data.append(Data(count: (2048 - data.count % 2048) % 2048))
         return (append(data), data.count)
     }
-    for (i, wide) in (long ? [false, true] : [false]).enumerated() {
+    let volumes = long ? [false, true] : [false]
+    for (i, wide) in volumes.enumerated() {
         let (start, size) = folder("", wide: wide), p = (16 + i) * 2048
         image[p] = wide ? 2 : 1
         image.replaceSubrange((p + 1)..<(p + 6), with: "CD001".utf8)
