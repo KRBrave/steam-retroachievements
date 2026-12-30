@@ -7,6 +7,9 @@ public struct PanelPayload: Codable, Equatable, Sendable {
     public var notice: String?
     public var consoleId: Int?
     public var game: Game?
+    /// For trophy games: offers "Translate to English", and says how it went.
+    public var canTranslate: Bool?
+    public var translationNote: String?
     public var summary: Summary?
     public var achievements: [Row] = []
     public var updatedText: String?

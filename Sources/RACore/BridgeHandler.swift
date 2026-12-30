@@ -206,6 +206,10 @@ public final class BridgeHandler: BridgeHandling {
             return Data("null".utf8)
         case "getPanel":
             return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: false))
+        case "translateTrophies":
+            let shortcut = try d.decode(ShortcutParams.self, from: params).shortcut
+            guard let trophies = LocalTrophies.panel(for: shortcut) else { return try encode(await panel(shortcut, fresh: false)) }
+            return try encode(await TrophyTranslator.shared.translate(trophies, force: true))
         case "refreshPanel":
             return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: true))
         case "chooseGame":
