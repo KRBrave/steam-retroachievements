@@ -867,7 +867,7 @@
 
   // One icon per subset (RetroAchievements lists each as its own game). A started one is an achievement set on Steam's page;
   // Steam lists nothing for one that isn't, so that icon opens the subset on RetroAchievements.
-  const subsetName = (sp) => /\[Subset - ([^\]]+)\]/.exec(sp.game?.title ?? "")?.[1] ?? sp.game?.title ?? "Subset";
+  const subsetName = (sp) => sp.game?.id < 0 ? `Trophy Set ${(-sp.game.id % 100) + 1}` : /\[Subset - ([^\]]+)\]/.exec(sp.game?.title ?? "")?.[1] ?? sp.game?.title ?? "Subset";
   const subsetRow = (doc, p) => {
     const I = K.icon(), row = iconGrid(doc);
     row.append(...p.subsets.map((sp) => el(doc, "div", { class: c(I, "AchievementIconWrapper") + " sra-stat", title: `${subsetName(sp)}: ${earnedIn(sp)} of ${sp.achievements.length}`, onclick: () => earnedIn(sp) || !sp.game.raURL ? openPage() : openRA(sp.game.raURL) },
