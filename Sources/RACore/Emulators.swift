@@ -143,8 +143,24 @@ public struct EmulatorLaunch: Equatable, Sendable {
     /// Launch Options with `%command%` get the Target in its place, so what comes before it is env vars and wrappers (gamemoderun, mangohud).
     public static func parse(exe: String, launchOptions: String, backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> EmulatorLaunch? {
         let target = exe.lowercased().hasSuffix("rpcs3.exe") ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        if let args = rpcs3AppArguments(target.first ?? exe) { return parse(exePath: "rpcs3", args: args) }
         let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
         return parse(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
+    }
+
+    /// On macOS, RPCS3's own Steam shortcut is a small app named after the game, whose script opens RPCS3 with the game's arguments.
+    private static func rpcs3AppArguments(_ exe: String) -> [String]? {
+        let inside = "/Contents/MacOS/launcher"
+        guard exe.hasSuffix(".app") || exe.hasSuffix(".app" + inside) else { return nil }
+        let script = URL(fileURLWithPath: exe.hasSuffix(inside) ? exe : exe + inside)
+        guard let bytes = PS3File.read(script, limit: 4096) else { return nil }
+        let text = String(decoding: bytes, as: UTF8.self)
+        return text.range(of: "open -b net.rpcs3.rpcs3 --args ").map { tokenize(String(text[$0.upperBound...]), backslashEscapes: true) }
+    }
+
+    /// Where the program is in `arch`'s arguments: after its options, of which `-e NAME=value` and `-d NAME` are two words.
+    private static func archProgram(_ args: [String]) -> Int? {
+        args.indices.first { i in !args[i].hasPrefix("-") && (i == 0 || !["-e", "-d", "-arch"].contains(args[i - 1])) }
     }
 
     static func parse(exePath: String, args: [String]) -> EmulatorLaunch? {
@@ -153,7 +169,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
         let lowerLast = last.lowercased()
         // `arch -arm64 <emulator> …`: Steam on macOS launches games as x86_64, so shortcuts wrap emulators in arch.
         if last == "arch" {
-            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
+            guard let i = archProgram(args) else { return nil }
             return parse(exePath: args[i], args: Array(args[(i + 1)...]))
         }
         // `env VAR=value … <emulator> …`
@@ -202,7 +218,8 @@ public struct EmulatorLaunch: Equatable, Sendable {
         while i < args.count {
             let a = args[i]
             if a == "--" {
-                if i + 1 < args.count { explicitRom = args[i + 1] }
+                // For RPCS3, what follows goes to the game that was already named.
+                if i + 1 < args.count, emulator != .rpcs3 || positionals.isEmpty { explicitRom = args[i + 1] }
                 break
             } else if emulator == .retroarch, a.hasPrefix("--libretro=") {
                 core = String(a.dropFirst("--libretro=".count))
@@ -211,6 +228,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
             } else if takesValue(a) {
                 if emulator == .retroarch, (a == "-L" || a == "--libretro"), i + 1 < args.count { core = args[i + 1] }
                 if emulator == .dolphin, (a == "-e" || a == "--exec"), i + 1 < args.count { explicitRom = args[i + 1] }
+                if emulator == .rpcs3, a == "--last-savestate", i + 1 < args.count { explicitRom = args[i + 1] }  // by its game
                 i += 1
             } else if !a.hasPrefix("-") {
                 positionals.append(a)
@@ -236,7 +254,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
         let last = exePath.split { $0 == "/" || $0 == "\\" }.last.map(String.init) ?? exePath
         let lowerLast = last.lowercased()
         if last == "arch" {
-            guard let i = args.firstIndex(where: { !$0.hasPrefix("-") }) else { return nil }
+            guard let i = archProgram(args) else { return nil }
             return extractLauncher(exePath: args[i], args: Array(args[(i + 1)...]))
         }
         if last == "env" {
@@ -256,7 +274,9 @@ public struct EmulatorLaunch: Equatable, Sendable {
         if last == "flatpak" {
             guard let r = args.firstIndex(of: "run"), let i = args[(r + 1)...].firstIndex(where: { !$0.hasPrefix("-") }),
                   let e = match(args[i]) else { return nil }
-            return (e, Launcher(exe: exePath, args: "run \(args[i])"), false)
+            // `--filesystem=…` is what lets it reach games on another drive.
+            let access = args[r..<i].filter { $0.hasPrefix("--filesystem=") }.map { "\"\($0)\" " }.joined()
+            return (e, Launcher(exe: exePath, args: "run \(access)\(args[i])"), false)
         }
         if ["open", "/usr/bin/open"].contains(exePath) {
             guard let i = args.firstIndex(where: { $0 == "-a" }), i + 1 < args.count else { return nil }

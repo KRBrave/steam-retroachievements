@@ -111,9 +111,7 @@ struct RPCS3Trophies {
         }
         let earned = rows.filter(\.unlocked)
         let percent = earned.count * 100 / rows.count
-        let platinum = earned.contains { $0.grade == "Platinum" }
-        p.summary = .init(text: "\(earned.count)/\(rows.count) trophies (\(percent)%)", pointsText: "",
-                          awardText: platinum ? "Platinum earned" : nil, percent: percent)
+        p.summary = .init(text: "\(earned.count)/\(rows.count) trophies (\(percent)%)", pointsText: "", percent: percent)
         p.state = "matched"
         p.message = nil
         if skipped > 0 { p.notice = "\(skipped) of this game's \(snapshot.sets.count) trophy sets can't be read, so its trophies aren't shown." }
@@ -129,13 +127,14 @@ struct RPCS3Session {
     /// `offset`: how far the clock that dates the trophies is ahead.
     mutating func changes(_ current: RPCS3Trophies.Snapshot, now: Date, offset: TimeInterval = 0) -> Set<String> {
         defer { previous = current }
-        guard let previous, previous.profile == current.profile else {
+        if let previous, previous.profile != current.profile {
             since = now
             announced.removeAll()
             return []
         }
         var fresh = Set<String>()
-        for (key, state) in current.states where state.earned && previous.states[key]?.earned != true {
+        // The first look comes a few seconds after the game started: what was earned in between is new too.
+        for (key, state) in current.states where state.earned && previous?.states[key]?.earned != true {
             // Imports and RPCN sync can add historical entries mid-session.
             guard let date = state.date?.addingTimeInterval(-offset), date >= since, date <= now.addingTimeInterval(2),
                   announced.insert(key).inserted else { continue }
@@ -150,6 +149,8 @@ actor RPCS3Monitor {
     struct Update: Encodable {
         var panel: PanelPayload?
         var unlocks: [String] = []
+        /// The game has to be looked up again: the settings changed, or it wasn't found.
+        var restart = false
     }
     private var sessions = [UInt32: RPCS3Session]()
     private var running = [UInt32: RPCS3Trophies]()
@@ -170,7 +171,8 @@ actor RPCS3Monitor {
         }
     }
 
-    func poll(_ provider: RPCS3Trophies, appid: UInt32, start: Bool) -> Update {
+    /// `since`: when the game started.
+    func poll(_ provider: RPCS3Trophies, appid: UInt32, start: Bool, since: Date? = nil) -> Update {
         if start { reset(appid) }
         running[appid] = provider
         // Opens the files only after a save, and once it's over: the Platinum is saved right after the last trophy.
@@ -189,7 +191,7 @@ actor RPCS3Monitor {
         let panel = provider.panel(current)
         guard panel.state != "error" else { read[appid] = nil; return Update() }
         let now = Date()
-        var session = sessions[appid] ?? RPCS3Session(since: now)
+        var session = sessions[appid] ?? RPCS3Session(since: since ?? now)
         let fresh = session.changes(current, now: now, offset: provider.library.clockOffset(provider.game.serial))
         sessions[appid] = session
         return Update(panel: panel, unlocks: Array(fresh))

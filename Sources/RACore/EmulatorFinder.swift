@@ -118,7 +118,7 @@ public enum EmulatorFinder {
         var stem = lowerLast
         var allowDolphin = allowBareDolphin || insideMatchingApp
         if stem.hasSuffix(".appimage") {
-            stem.removeLast(9); allowDolphin = true
+            stem = withoutGearLever(String(stem.dropLast(9))); allowDolphin = true
         } else if stem.hasSuffix(".exe") || stem.hasSuffix(".ps1") {
             stem.removeLast(4); allowDolphin = true
         } else if stem.hasSuffix(".sh") {
@@ -130,6 +130,11 @@ public enum EmulatorFinder {
             return MatchDetails(emulator: e, stem: stem, tokens: [], isAppBundle: false)
         }
         return MatchDetails(emulator: e, stem: stem, tokens: tokens, isAppBundle: false)
+    }
+
+    /// Gear Lever renames the AppImages it manages to `gearlever_<name>_<id>.appimage`.
+    private static func withoutGearLever(_ lowerName: String) -> String {
+        lowerName.hasPrefix("gearlever_") ? String(lowerName.dropFirst(10)) : lowerName
     }
 
     private static func matchStem(_ stem: String, allowBareDolphin: Bool) -> (Emulator, [String])? {
@@ -285,6 +290,8 @@ public enum EmulatorFinder {
         // Last, after PATH: what lies here may be an old copy, and a program file directly in them is as likely an installer.
         let looseContainers = env["USERPROFILE"].map { profile in ["Desktop", "Downloads", "Documents"].map { join(profile, $0) }.filter(isDir) } ?? []
         let pathDirs = (env["Path"] ?? env["PATH"] ?? "").split(separator: ";").map(String.init).filter { !$0.isEmpty }
+        // RPCS3 has no installer, so any rpcs3.exe is the emulator: `C:\PS3\rpcs3.exe`, `D:\Games\PS3 Emulator\rpcs3.exe`.
+        let anyNameContainers = containers.filter { !emulatorFolders.contains($0) } + looseContainers
 
         var found: [Emulator: Launcher] = [:]
         for e in Emulator.allCases {
@@ -314,19 +321,21 @@ public enum EmulatorFinder {
                 return nil
             }
             // 3. Executables on PATH, 4. emulator folders whatever their subfolders are called, then 5. the loose folders.
-            if let exe = containers.lazy.compactMap({ bestExe(in: $0, for: e) ?? inSubfolders(of: $0) }).first
+            var exe: String? = containers.lazy.compactMap({ bestExe(in: $0, for: e) ?? inSubfolders(of: $0) }).first
                 ?? pathDirs.lazy.compactMap({ bestExe(in: $0, for: e) }).first
                 ?? emulatorFolders.lazy.compactMap({ inAnySubfolder(of: $0) }).first
-                ?? looseContainers.lazy.compactMap({ inSubfolders(of: $0) }).first {
-                found[e] = Launcher(exe: exe)
+                ?? looseContainers.lazy.compactMap({ inSubfolders(of: $0) }).first
+            for container in anyNameContainers where e == .rpcs3 && exe == nil {
+                exe = subfolders(container).lazy.compactMap({ bestExe(in: $0, for: e) }).first
             }
+            if let exe { found[e] = Launcher(exe: exe) }
         }
         return found
     }
 
     /// Pure Linux detection over injected home, env, `/opt`, and Flatpak roots. Native/AppImage beats Flatpak beats what lies in Downloads
     /// or on the Desktop beats EmuDeck `.sh`.
-    static func detectLinux(home: URL, env: [String: String], optDirectory: URL = URL(fileURLWithPath: "/opt"),
+    static func detectLinux(home: URL, env: [String: String], systemDirectories: [String] = [], optDirectory: URL = URL(fileURLWithPath: "/opt"),
                             flatpakRoots: [URL]? = nil, isExecutable: ((String) -> Bool)? = nil) -> [Emulator: Launcher] {
         let fm = FileManager.default
         let flatpaks = flatpakRoots ?? [URL(fileURLWithPath: "/var/lib/flatpak/app"), home.appendingPathComponent(".local/share/flatpak/app")]
@@ -350,12 +359,13 @@ public enum EmulatorFinder {
         func bestInDir(_ dir: String, for e: Emulator, scriptsOnly: Bool = false) -> String? {
             let entries = list(dir)
             guard !entries.isEmpty else { return nil }
-            let paths = entries.filter { $0.lowercased().hasPrefix(e.baseName) }.map { dir + "/" + $0 }.filter { isRunnable($0, scriptsOnly: scriptsOnly) }
+            let paths = entries.filter { withoutGearLever($0.lowercased()).hasPrefix(e.baseName) }.map { dir + "/" + $0 }.filter { isRunnable($0, scriptsOnly: scriptsOnly) }
             return bestMatch(for: e, in: paths, allowBareDolphin: false)
         }
 
         let pathDirs = (env["PATH"] ?? "/usr/bin").split(separator: ":").map(String.init).filter { !$0.isEmpty }
-        var directDirs = pathDirs + [
+        var directDirs = pathDirs + systemDirectories + [
+            home.appendingPathComponent(".nix-profile/bin").path,
             home.appendingPathComponent(".local/bin").path,
             home.appendingPathComponent("bin").path,
             home.appendingPathComponent("Applications").path,
@@ -408,7 +418,11 @@ public enum EmulatorFinder {
                 found[e] = Launcher(exe: "/usr/bin/flatpak", args: "run \(id)"); continue
             }
             // 4. Loose copies.
-            if let exe = looseDirs.lazy.compactMap({ bestInDir($0, for: e) ?? inSubfolders(of: $0) }).first {
+            var loose: String? = looseDirs.lazy.compactMap({ bestInDir($0, for: e) ?? inSubfolders(of: $0) }).first
+            for container in looseDirs + containerDirs where e == .rpcs3 && loose == nil {
+                loose = list(container).lazy.map { container + "/" + $0 }.filter(isDir).compactMap { bestInDir($0, for: e) }.first
+            }
+            if let exe = loose {
                 found[e] = Launcher(exe: exe); continue
             }
             // 5. EmuDeck `.sh` launchers only when nothing better was found.

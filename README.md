@@ -127,14 +127,15 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 **Setting up**
 
 1. Start each game once in RPCS3. That installs its trophy set; until then the app shows the list from the game's own files, with nothing earned.
-2. Open the **RetroAchievements** dialog. If RPCS3 says **Not found** under **Emulators**, click **Locate…** and pick the program.
-3. Under **PlayStation 3 trophies**, check the data folder: the one with `dev_hdd0` or `config` in it. It's found by itself for a standard or portable RPCS3. **Choose folder…** picks another and **Automatic** goes back. This only tells the app where to read: RPCS3 itself has to be set up to use that folder too.
+2. Open the **RetroAchievements** dialog. RPCS3 is found in the usual places, and in any folder on macOS, in your Downloads or on your Desktop. If it still says **Not found** under **Emulators**, click **Locate…** and pick the program.
+3. Under **PlayStation 3 trophies**, check the data folder: the one with `dev_hdd0` or `config` in it. It's found by itself for a standard RPCS3 and for one with a `portable` folder next to it. **Choose folder…** picks another and **Automatic** goes back. This only tells the app where to read: RPCS3 itself has to be set up to use that folder too.
 4. **Trophy profile** is whose trophies you see. **Follow RPCS3** uses the user that's active in RPCS3; pick one to always show that user's.
+5. **Use the PS3's own trophy icons** shows the console's bronze, silver, gold and platinum trophies instead of the app's drawn ones. They're read from the PS3 firmware installed in RPCS3; the app doesn't come with them. Without firmware the switch is greyed out and the drawn ones stay.
 
 **Adding games**
 
-- **Add Games** lists RPCS3's games next to your ROMs: the ones RPCS3 has registered, those installed in `dev_hdd0`, and game folders and disc images (`.iso`) inside the folders you scan. Each is there once, however many places it's in. Without artwork downloads, games get the icon from their own files.
-- **Steam ROM Manager** and hand-made shortcuts work too, by the game's folder, its `EBOOT.BIN`, its `.iso` or RPCS3's game ID. Target is the RPCS3 program and Launch Options are:
+- **Add Games** lists RPCS3's games next to your ROMs: the ones RPCS3 has registered, those installed in `dev_hdd0`, and game folders and disc images (`.iso`, `.chd`) inside the folders you scan. Each is there once, however many places it's in. Without artwork downloads, games get covers made from their own pictures. With them, SteamGridDB is searched by the name in RPCS3's compatibility list, so games with a Japanese or unusual title are found too.
+- **Steam ROM Manager**, RPCS3's own **Create Steam Shortcut** and hand-made shortcuts work too, by the game's folder, its `EBOOT.BIN`, its `.iso` or `.chd`, or RPCS3's game ID. Target is the RPCS3 program and Launch Options are:
 
   ```
   --no-gui "<full path to the game>\USRDIR\EBOOT.BIN"
@@ -150,12 +151,13 @@ RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. 
 
 - **Read-only:** the app never changes RPCS3's files, your saves or your trophies.
 - **Which trophies are a game's:** the set named in the game's own `TROPDIR` folder, never a guess from its title. There's no **Wrong game?** for PS3 games because there's nothing to match.
-- **Progress is all trophies**, DLC groups included. The Platinum only needs the base game, so **Platinum earned** can show next to less than 100%.
+- **Progress is all trophies**, DLC groups included. The Platinum only needs the base game, so its trophy can show next to less than 100%.
+- **Trophies instead of words:** each trophy's grade is its bronze, silver, gold or platinum icon, on the game page, Steam's achievements page and the pop-ups. Where Steam shows its own badge or trophy for a complete game, a PS3 game shows the Platinum.
 - **Hidden trophies** keep their name, description and picture hidden until you earn them.
-- **Pop-ups** come from trophies earned while the game runs from Steam. Ones that arrive in RPCS3 some other way, such as a sync or a restored save, show up without a pop-up.
+- **Pop-ups** come from trophies earned while the game runs from Steam. On macOS that's a game added here: RPCS3's own Steam shortcut there only opens RPCS3, so Steam doesn't know the game is running. Ones that arrive in RPCS3 some other way, such as a sync or a restored save, show up without a pop-up.
 - A trophy without a saved date counts, but has no day in the activity feed.
 - There are no points, rarity, leaderboards or players' comments for PS3 games: RPCS3 doesn't have them. Steam's own achievements page still says "achievements" for trophies.
-- **Encrypted disc images** (`.iso`) show their trophies once you've started the game in RPCS3, which needs the disc's key. Decrypted ones show them right away.
+- **Encrypted disc images** show their trophies once you've started the game in RPCS3, which needs the disc's key. Decrypted ones show them right away.
 
 ---
 

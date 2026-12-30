@@ -97,6 +97,7 @@ public final class BridgeHandler: BridgeHandling {
     let logFile: URL?
     let home: String
     let monitor = RPCS3Monitor()
+    let ps3Titles = PS3Titles()
 
     public init(services: @escaping @Sendable () async -> Services?, actions: BridgeActions, push: @escaping @Sendable (String) async -> Void,
                 installed: @escaping @Sendable () -> Installed = { .detect() }, hasher: any Fingerprinting = RomHasher(), folderFile: URL? = nil,
@@ -151,8 +152,10 @@ public final class BridgeHandler: BridgeHandling {
         var shortcut: ShortcutSpec?
         /// The Steam game this ROM already is.
         var appid: UInt32?
-        /// The file of the game's own icon, for `ps3Icon`.
-        var iconPath: String?
+        /// The files of the game's own icon and background, for `ps3Icon`.
+        var iconPath, backgroundPath: String?
+        /// The name to look for on SteamGridDB, when it's another one than the title.
+        var artTitle: String?
     }
     struct FolderRow: Encodable { var path: String; var missing: Bool }
     struct ScanResult: Encodable { var folders: [FolderRow]; var items: [ScanRow] }
@@ -165,13 +168,13 @@ public final class BridgeHandler: BridgeHandling {
     /// `since`: when the game started, a Unix time.
     struct UnlocksParams: Decodable { var since: Double }
     struct Unlock: Encodable { var id: Int; var title, description, image: String; var date: Int }
-    struct ArtworkMatchParams: Decodable { var title: String; var gameId: Int? }
+    struct ArtworkMatchParams: Decodable { var title: String; var gameId: Int?; var ps3: Bool? }
     /// `icon`: the same image as the file, base64: Steam only reads the file when it starts.
     struct ArtworkResult: Encodable { var images: [ArtworkImage]; var iconPath, icon: String? }
     struct ArtworkSearchParams: Decodable { var query: String }
     struct ArtworkOptionsParams: Decodable { var gameId: Int; var kind: String }
     struct ApplyArtworkParams: Decodable { var appid: UInt32; var kind, url: String }
-    struct AutoArtworkParams: Decodable { var appid: UInt32; var title: String?; var gameId: Int?; var kinds: Set<String>? }
+    struct AutoArtworkParams: Decodable { var appid: UInt32; var title: String?; var gameId: Int?; var kinds: Set<String>?; var ps3: Bool? }
     struct ArtworkFileParams: Decodable { var kind: String }
     /// All nil when the user cancelled.
     struct ArtworkFileResult: Encodable { var name, ext, data, error: String? }
@@ -246,10 +249,13 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(PS3Poll.self, from: params)
             // Looked up once, when the game starts: finding RPCS3 and the game can take a walk through the disk.
             let known = p.start ? nil : await monitor.provider(p.shortcut.appid)
-            guard p.start || known != nil, let provider = ps3Provider(p.shortcut, known: known, detected: detectedRPCS3) else { return try encode(RPCS3Monitor.Update()) }
-            return try encode(await monitor.poll(provider, appid: p.shortcut.appid, start: p.start))
+            guard p.start || known != nil, let provider = ps3Provider(p.shortcut, known: known, detected: detectedRPCS3) else { return try encode(RPCS3Monitor.Update(restart: true)) }
+            return try encode(await monitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: p.since.map(Date.init(timeIntervalSince1970:))))
         case "ps3Icon":
             return try encode(ps3Icon(d.decode(PathParams.self, from: params).path))
+        case "ps3TrophyIcons":
+            let shortcuts = (try? d.decode(SettingsParams.self, from: params))?.shortcuts ?? []
+            return try encode(ps3TrophyIcons(resolvedInstalled(shortcuts: shortcuts).installed.emulators[.rpcs3]?.exe))
         case "ps3About":
             return try encode(await ps3About(d.decode(PS3AboutParams.self, from: params)))
         case "ps3Picture":
@@ -363,7 +369,7 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(AutoArtworkParams.self, from: params)
             let art: (images: [ArtworkImage], icon: Data?)
             if let id = p.gameId { art = try await artwork.art(gameId: id, kinds: p.kinds) }
-            else if let title = p.title { art = try await artwork.art(title: title, kinds: p.kinds) } else { art = ([], nil) }
+            else if let title = p.title { art = try await artwork.art(title: title, kinds: p.kinds, years: p.ps3 == true ? SteamGridDB.ps3Years : nil) } else { art = ([], nil) }
             return try encode(result(art.images, icon: art.icon, appid: p.appid))
         case "openLog":
             await actions.openLog()
@@ -408,9 +414,10 @@ public final class BridgeHandler: BridgeHandling {
 
     /// Remembered per title once found: a list of games asks for the same ones every time it opens.
     private func artworkMatch(_ p: ArtworkMatchParams) async throws -> ArtworkMatch {
-        let key = "art-" + (p.gameId.map { "game-\($0)" } ?? String(Titles.key(SteamGridDB.clean(p.title)).prefix(100)))
+        // Two games of the same name can be a PS3 one and an older one. "2": earlier versions saved the wrong game for some titles.
+        let key = "art-" + (p.gameId.map { "game-\($0)" } ?? (p.ps3 == true ? "ps3-" : "2-") + String(Titles.key(SteamGridDB.clean(p.title)).prefix(100)))
         if let hit = cache?.get(key, as: ArtworkMatch.self), Date().timeIntervalSince(hit.savedAt) < Library.artworkMaxAge { return hit.value }
-        let match = try await artwork.match(title: p.title, gameId: p.gameId)
+        let match = try await artwork.match(title: p.title, gameId: p.gameId, years: p.ps3 == true ? SteamGridDB.ps3Years : nil)
         if !match.images.isEmpty { cache?.put(key, match) }
         return match
     }
@@ -661,7 +668,7 @@ public final class BridgeHandler: BridgeHandling {
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }
             guard let provider = ps3Provider(shortcut, detected: detectedRPCS3) else {
                 var missing = PanelPayload(state: "noSet", message: game.lowercased().hasSuffix(".iso")
-                    ? "Couldn’t read this disc image (.iso). Check that it’s still there and is a PS3 game."
+                    ? "Couldn’t read this disc image (.iso). Check that it’s still there and is a PS3 game. If it’s encrypted, start it once in RPCS3."
                     : "Couldn’t locate the PS3 game. Check the RPCS3 data folder in Settings.")
                 missing.provider = "rpcs3"
                 return missing

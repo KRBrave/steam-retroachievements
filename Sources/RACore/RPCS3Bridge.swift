@@ -7,9 +7,10 @@ extension BridgeHandler {
         var profile: String?
         var active: String?
         var profiles: [RPCS3Library.Profile]
+        var consoleIcons, firmware: Bool
     }
-    struct PS3Selection: Decodable { var directory, profile: String? }
-    struct PS3Poll: Decodable { var shortcut: ShortcutInfo; var start: Bool }
+    struct PS3Selection: Decodable { var directory, profile: String?; var consoleIcons: Bool? }
+    struct PS3Poll: Decodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double? }
     struct PS3Progress: Encodable { var appid: UInt32; var unlocked, total: Int }
 
     private var ps3File: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("rpcs3.json") }
@@ -31,18 +32,34 @@ extension BridgeHandler {
             guard id.isEmpty || RPCS3Library.validProfile(id) else { return .init(error: "Invalid RPCS3 profile.") }
             config.profile = id.isEmpty ? nil : id
         }
+        if let on = selection.consoleIcons { config.consoleIcons = on }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(config).write(to: file, options: .atomic)
-        await monitor.reset()
+        if selection.directory != nil || selection.profile != nil { await monitor.reset() }
         return .init()
     }
 
     func ps3Options(_ exe: String?) -> PS3Options {
         let config = RPCS3Settings.load(ps3File)
-        let root = config.directory.map { URL(fileURLWithPath: $0) } ?? exe.flatMap(RPCS3Library.defaultDirectory)
+        let root = ps3Root(config, exe)
         let library = root.map { RPCS3Library(directory: $0) }
         return .init(path: root?.path, custom: config.directory != nil, profile: config.profile,
-                     active: library?.profile, profiles: library?.profiles ?? [])
+                     active: library?.profile, profiles: library?.profiles ?? [],
+                     consoleIcons: config.consoleIcons ?? false, firmware: library.map { PS3File.exists(Self.trophyIcons($0)) } ?? false)
+    }
+
+    private func ps3Root(_ config: RPCS3Settings, _ exe: String?) -> URL? {
+        config.directory.map { URL(fileURLWithPath: $0) } ?? exe.flatMap(RPCS3Library.defaultDirectory)
+    }
+
+    /// The firmware's file with the trophies at 100 pixels, among others. The app doesn't come with Sony's pictures: it reads the user's own.
+    private static func trophyIcons(_ library: RPCS3Library) -> URL { library.flash.appendingPathComponent("vsh/resource/explore_plugin_ft.rco") }
+
+    /// That file, for inject.js to take the icons out of, or nil when the app's own are to be used.
+    func ps3TrophyIcons(_ exe: String?) -> String? {
+        let config = RPCS3Settings.load(ps3File)
+        guard config.consoleIcons == true, let root = ps3Root(config, exe) else { return nil }
+        return PS3File.read(Self.trophyIcons(RPCS3Library(directory: root)))?.base64EncodedString()
     }
 
     static func isPS3(_ shortcut: ShortcutInfo) -> Bool {
@@ -84,7 +101,8 @@ extension BridgeHandler {
     func ps3Rows(_ installed: Installed, folders: [FolderRow], shortcuts: [ShortcutLine]) -> [ScanRow] {
         let settings = RPCS3Settings.load(ps3File)
         let exe = installed.emulators[.rpcs3]?.exe
-        guard let root = settings.directory.map({ URL(fileURLWithPath: $0) }) ?? exe.flatMap(RPCS3Library.defaultDirectory) else { return [] }
+        // Without RPCS3 the games in the user's folders are still listed, and say that it's missing.
+        let root = settings.directory.map { URL(fileURLWithPath: $0) } ?? exe.flatMap(RPCS3Library.defaultDirectory) ?? URL(fileURLWithPath: "/rpcs3-not-found")
         let library = RPCS3Library(directory: root, profile: settings.profile)
         var existing = [String: ShortcutLine]()
         for line in shortcuts {
@@ -93,6 +111,7 @@ extension BridgeHandler {
             if let game = library.resolve(path) { existing[game.serial] = line }
         }
         let games = library.discover(folders: folders.filter { !$0.missing }.map { URL(fileURLWithPath: $0.path) })
+        let titles = games.isEmpty ? nil : ps3Titles.load(library.directory)
         return games.map { game in
             let line = existing[game.serial]
             let provider = RPCS3Trophies(library: library, game: game)
@@ -101,17 +120,18 @@ extension BridgeHandler {
             let item = ScanItem(romPath: game.boot.path, title: game.title, consoleId: Consoles.ps3.id, emulator: .rpcs3, coreFile: nil, status: .ready)
             let info = [game.serial, game.region, panel.summary?.text ?? (panel.state == "error" ? "Trophies unavailable" : "No trophies")].compactMap { $0 }.joined(separator: " · ")
             return ScanRow(id: game.key, title: line?.name ?? game.title, folder: (PS3Disc(game.root)?.image ?? game.root).path, status: status,
-                           statusText: info, consoleId: Consoles.ps3.id, consoleName: Consoles.ps3.name, emulator: "rpcs3",
+                           statusText: status == "noEmulator" ? "Install RPCS3, or locate it in Settings." : info, consoleId: Consoles.ps3.id, consoleName: Consoles.ps3.name, emulator: "rpcs3",
                            emulatorChoices: [.init(id: "rpcs3", name: "RPCS3")],
                            shortcut: status == "ready" ? Scanner.shortcut(for: item, installed: installed) : nil,
-                           appid: line?.appid, iconPath: PS3File.exists(game.icon) ? game.icon.path : nil)
+                           appid: line?.appid, iconPath: PS3File.exists(game.icon) ? game.icon.path : nil,
+                           backgroundPath: PS3File.exists(game.background) ? game.background.path : nil, artTitle: titles?.name(game.serial) ?? game.english)
         }
     }
 
-    /// A game's own icon, as the scan named it. Rows ask when they come into view: a whole library's icons don't fit in one reply.
+    /// A game's own icon or background, as the scan named it. Rows ask when they come into view: a whole library's icons don't fit in one reply.
     func ps3Icon(_ path: String) -> String? {
         let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent.range(of: #"^ICON0(_[0-9]{2})?\.PNG$"#, options: .regularExpression) != nil else { return nil }
-        return PS3File.png(PS3File.read(url))
+        guard url.lastPathComponent.range(of: #"^(ICON0(_[0-9]{2})?|PIC1)\.PNG$"#, options: .regularExpression) != nil else { return nil }
+        return PS3File.png(PS3File.read(url, limit: 8 << 20))
     }
 }

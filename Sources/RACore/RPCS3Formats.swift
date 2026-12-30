@@ -1,4 +1,5 @@
 import Foundation
+import CHDReader
 #if canImport(FoundationXML)
 import FoundationXML
 #endif
@@ -105,17 +106,48 @@ enum PS3File {
     }
 }
 
-/// Something in a disc image (.iso), read in place: `Game.iso/PS3_GAME/PARAM.SFO`, as if the image were a folder.
+/// Something in a disc image (.iso or .chd), read in place: `Game.iso/PS3_GAME/PARAM.SFO`, as if the image were a folder.
 /// An encrypted image has the same names, but most of its files are unreadable.
 struct PS3Disc {
     private struct Item { var start, size: Int; var isFolder: Bool }
+
+    /// The image's bytes, unpacked where it's a CHD.
+    private final class Source {
+        private let file: FileHandle?, chd: OpaquePointer?
+
+        init?(_ image: URL) {
+            if image.pathExtension.lowercased() == "chd" {
+                file = nil
+                chd = chd_image_open(image.path)
+                if chd == nil { return nil }
+            } else {
+                chd = nil
+                file = try? FileHandle(forReadingFrom: image)
+                if file == nil { return nil }
+            }
+        }
+        deinit {
+            try? file?.close()
+            chd_image_close(chd)
+        }
+
+        func read(_ offset: UInt64, _ count: Int) -> Data? {
+            if let file {
+                guard (try? file.seek(toOffset: offset)) != nil, let data = try? file.read(upToCount: count), data.count == count else { return nil }
+                return data
+            }
+            var data = Data(count: count)
+            let got = data.withUnsafeMutableBytes { chd_image_read(chd, offset, $0.baseAddress, count) }
+            return got == count ? data : nil
+        }
+    }
 
     let image: URL
     private let path: [Substring]
 
     init?(_ url: URL) {
         let parts = url.path.split(separator: "/", omittingEmptySubsequences: false)
-        for i in parts.indices where parts[i].lowercased().hasSuffix(".iso") {
+        for i in parts.indices where parts[i].lowercased().hasSuffix(".iso") || parts[i].lowercased().hasSuffix(".chd") {
             let file = parts[...i].joined(separator: "/")
             var isFolder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: file, isDirectory: &isFolder), !isFolder.boolValue else { continue }
@@ -135,9 +167,8 @@ struct PS3Disc {
         }
     }
 
-    private func open<T>(_ body: (FileHandle, Item, Bool) -> T?) -> T? {
-        guard let file = try? FileHandle(forReadingFrom: image) else { return nil }
-        defer { try? file.close() }
+    private func open<T>(_ body: (Source, Item, Bool) -> T?) -> T? {
+        guard let file = Source(image) else { return nil }
         // Like RPCS3, the last table counts: the plain one (1), or Joliet's (2), which has long names in UTF-16.
         var item: Item?, wide = false
         for sector in 16..<32 {
@@ -151,17 +182,13 @@ struct PS3Disc {
         return item.flatMap { body(file, $0, wide) }
     }
 
-    private static func bytes(_ file: FileHandle, _ sector: Int, _ count: Int) -> Data? {
-        guard (try? file.seek(toOffset: UInt64(sector) * 2048)) != nil,
-              let data = try? file.read(upToCount: count), data.count == count else { return nil }
-        return data
-    }
+    private static func bytes(_ file: Source, _ sector: Int, _ count: Int) -> Data? { file.read(UInt64(sector) * 2048, count) }
 
     private static func item(_ data: Data, _ p: Int) -> Item {
         Item(start: data.le(p + 2), size: data.le(p + 10), isFolder: data[p + 25] & 2 != 0)
     }
 
-    private static func list(_ file: FileHandle, _ folder: Item, _ wide: Bool) -> [(name: String, item: Item)] {
+    private static func list(_ file: Source, _ folder: Item, _ wide: Bool) -> [(name: String, item: Item)] {
         guard folder.isFolder, folder.size <= 1 << 20, let data = bytes(file, folder.start, folder.size) else { return [] }
         var result = [(name: String, item: Item)](), p = 0
         while p + 33 < data.count {

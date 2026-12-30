@@ -19,6 +19,38 @@ struct PS3Listing: Codable, Equatable {
     }
 }
 
+/// The names in the compatibility list RPCS3 keeps on this computer: plain English ones, which SteamGridDB knows, where the games' own
+/// can be Japanese or spelled in their own way ("NINJA GAIDEN Σ2"). Kept in memory: reading megabytes of it takes about a second.
+final class PS3Titles: @unchecked Sendable {
+    private let lock = NSLock()
+    private var saved: Date?, path = "", names = [String: String]()
+
+    func load(_ directory: URL) -> Self {
+        let file = directory.appendingPathComponent("GuiConfigs/compat_database.dat")
+        let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        lock.withLock {
+            guard path != file.path || saved != date else { return }
+            (path, saved, names) = (file.path, date, [:])
+            guard date != nil, let data = PS3File.read(file, limit: 64 << 20), let list = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let games = list["results"] as? [String: [String: Any]] else { return }
+            var western = [Int: String]()  // a game's wiki page → its American or European name
+            for (serial, game) in games.sorted(by: { $0.key < $1.key }) {
+                guard let title = game["title"] as? String, !title.isEmpty else { continue }
+                names[serial] = title
+                if let wiki = game["wiki-id"] as? Int, wiki > 0, Self.isWestern(serial), western[wiki] == nil { western[wiki] = title }
+            }
+            for (serial, game) in games where !Self.isWestern(serial) {
+                if let wiki = game["wiki-id"] as? Int, let title = western[wiki] { names[serial] = title }
+            }
+        }
+        return self
+    }
+
+    func name(_ serial: String) -> String? { lock.withLock { names[serial] } }
+
+    private static func isWestern(_ serial: String) -> Bool { ["U", "E"].contains(serial.dropFirst(2).prefix(1)) }
+}
+
 /// `at`/`day`: when the status was last set. `stale`: rpcs3.net hasn't been asked in a week.
 struct PS3About: Codable, Equatable {
     var status: String?

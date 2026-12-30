@@ -3,6 +3,8 @@ import Foundation
 struct RPCS3Settings: Codable, Sendable {
     var directory: String?
     var profile: String?
+    /// The PS3's own trophy icons, from the firmware installed in RPCS3, instead of the app's.
+    var consoleIcons: Bool?
 
     init(directory: String? = nil, profile: String? = nil) {
         self.directory = directory
@@ -20,9 +22,12 @@ struct RPCS3Game: Sendable {
     let root: URL
     let icon: URL
     let sets: [String: URL]
-    var key: String { "rpcs3:" + serial }
     /// What RPCS3 starts.
-    var boot: URL { PS3Disc(root)?.image ?? root.appendingPathComponent("USRDIR/EBOOT.BIN") }
+    let boot: URL
+    /// The title in English, where the game's files have one.
+    var english: String? = nil
+    var key: String { "rpcs3:" + serial }
+    var background: URL { root.appendingPathComponent("PIC1.PNG") }
 
     var region: String? {
         guard serial.hasPrefix("B") || serial.hasPrefix("NP") else { return nil }
@@ -33,7 +38,7 @@ struct RPCS3Game: Sendable {
 struct RPCS3Library {
     struct Profile: Encodable { let id, name: String }
 
-    let directory, hdd, games: URL
+    let directory, hdd, flash, games: URL
     let profile, language: String
     let registered: [String: String]
     var home: URL { hdd.appendingPathComponent("home") }
@@ -45,20 +50,35 @@ struct RPCS3Library {
         let name = exe.split { $0 == "/" || $0 == "\\" }.last?.lowercased() ?? ""
         if ["cmd", "cmd.exe", "powershell.exe", "pwsh.exe"].contains(name) || name.hasSuffix(".ps1") { return nil }
         let base = URL(fileURLWithPath: exe).deletingLastPathComponent()
-        let portable = base.appendingPathComponent("portable")
-        if FileManager.default.fileExists(atPath: portable.path) { return portable }
-        if let dir = ProcessInfo.processInfo.environment["RPCS3_CONFIG_DIR"], !dir.isEmpty {
-            return URL(fileURLWithPath: dir).standardizedFileURL
-        }
-        return base
+        return portable(beside: exe) ?? ProcessInfo.processInfo.environment["RPCS3_CONFIG_DIR"].flatMap(configDirectory) ?? base
         #elseif os(macOS)
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/rpcs3")
+        return portable(beside: exe) ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/rpcs3")
         #else
         let home = FileManager.default.homeDirectoryForCurrentUser
-        if exe.hasSuffix("/flatpak") { return home.appendingPathComponent(".var/app/net.rpcs3.RPCS3/config/rpcs3") }
+        let sandboxed = home.appendingPathComponent(".var/app/net.rpcs3.RPCS3/config/rpcs3")
+        if exe.split(separator: "/").last == "flatpak" { return sandboxed }
+        if let portable = portable(beside: exe) { return portable }
         let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] ?? home.appendingPathComponent(".config").path
-        return URL(fileURLWithPath: config).appendingPathComponent("rpcs3")
+        let native = URL(fileURLWithPath: config).appendingPathComponent("rpcs3")
+        // A launcher script (EmuDeck's) can start either one: the one that has been used.
+        let exists = { (url: URL) in FileManager.default.fileExists(atPath: url.path) }
+        return exe.hasSuffix(".sh") && !exists(native) && exists(sandboxed) ? sandboxed : native
         #endif
+    }
+
+    /// The `portable` folder next to the program (the .app on macOS), which RPCS3 uses before any other.
+    static func portable(beside exe: String) -> URL? {
+        var program = URL(fileURLWithPath: exe).resolvingSymlinksInPath()
+        if let app = program.path.range(of: ".app/Contents/MacOS/") { program = URL(fileURLWithPath: program.path[..<app.lowerBound] + ".app") }
+        let folder = program.deletingLastPathComponent().appendingPathComponent("portable")
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: folder.path, isDirectory: &dir) && dir.boolValue ? folder : nil
+    }
+
+    /// RPCS3 drops what follows the last slash of RPCS3_CONFIG_DIR: `D:\PS3\Config` is `D:\PS3`, `D:\PS3\Config\` is itself.
+    static func configDirectory(_ value: String) -> URL? {
+        let path = value.replacingOccurrences(of: "\\", with: "/")
+        return path.lastIndex(of: "/").map { URL(fileURLWithPath: String(path[...$0])).standardizedFileURL }
     }
 
     /// RPCS3 keeps its settings in `config` on Windows and next to `dev_hdd0` elsewhere.
@@ -86,6 +106,7 @@ struct RPCS3Library {
             return URL(fileURLWithPath: path, relativeTo: root.appendingPathComponent("", isDirectory: true)).standardizedFileURL
         }
         hdd = resolve("/dev_hdd0/", "dev_hdd0")
+        flash = resolve("/dev_flash/", "dev_flash")
         games = resolve("/games/", "games")
         registered = config("games.yml")
         let active = Self.fields(root.appendingPathComponent("GuiConfigs/persistent_settings.dat"), separator: "=")["active_user"]
@@ -129,19 +150,35 @@ struct RPCS3Library {
         }
     }
 
+    /// What RPCS3 starts in a game's USRDIR, first one first: a PS3 program, or a PS1 or PSP game from the PlayStation Store.
+    private static let bootFiles = ["EBOOT.BIN", "ISO.BIN.EDAT"]
+    /// Disc and store games, PS1, PS2, minis and PSP remasters. The others are updates, add-ons, saves and themes.
+    private static let categories: Set<String> = ["DG", "HG", "1P", "2P", "MN", "PE", "HM"]
+
+    /// The folder that has PARAM.SFO, for any path inside a game that a shortcut can name.
+    private static func root(of path: URL) -> URL {
+        var root = path
+        if bootFiles.contains(root.lastPathComponent.uppercased()) { root.deleteLastPathComponent() }
+        if root.lastPathComponent.uppercased() == "USRDIR" { root.deleteLastPathComponent() }
+        return PS3File.exists(root.appendingPathComponent("PS3_GAME/PARAM.SFO")) ? root.appendingPathComponent("PS3_GAME") : root
+    }
+
     /// A game's folder, the folder of its disc, its EBOOT.BIN or its disc image.
     func game(at path: URL) -> RPCS3Game? {
-        var root = path
-        if root.lastPathComponent.uppercased() == "EBOOT.BIN" { root.deleteLastPathComponent() }
-        if root.lastPathComponent.uppercased() == "USRDIR" { root.deleteLastPathComponent() }
-        if PS3File.exists(root.appendingPathComponent("PS3_GAME/PARAM.SFO")) {
-            root.appendPathComponent("PS3_GAME")
-        }
-        guard let bytes = PS3File.read(root.appendingPathComponent("PARAM.SFO")), let sfo = PS3File.sfo(bytes),
-              let serial = sfo["TITLE_ID"], Self.validSerial(serial),
-              ["HG", "DG"].contains(sfo["CATEGORY"]), sfo["BOOTABLE"] != "0",
-              PS3File.exists(root.appendingPathComponent("USRDIR/EBOOT.BIN")) else { return nil }
-        let title = (sfo["TITLE_" + language] ?? sfo["TITLE"] ?? serial).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let root = Self.root(of: path), info = root.appendingPathComponent("PARAM.SFO")
+        let image = PS3Disc(root)?.image
+        // Any other console's disc image: one look is enough.
+        if image != nil, root.lastPathComponent != "PS3_GAME" { return nil }
+        let sfo = PS3File.read(info).flatMap(PS3File.sfo)
+        // An encrypted image whose details can't be read: RPCS3, which has the key, lists it by serial.
+        let listed = sfo == nil ? image.flatMap { image in registered.first { MatchStore.key($0.value) == MatchStore.key(image.path) }?.key } : nil
+        guard let serial = sfo?["TITLE_ID"] ?? listed, Self.validSerial(serial),
+              listed != nil || Self.categories.contains(sfo?["CATEGORY"] ?? "") && sfo?["BOOTABLE"] != "0" else { return nil }
+        let folder = root.appendingPathComponent("USRDIR"), files = PS3File.children(folder)
+        // Exactly these names first: on Linux, RPCS3 finds a lowercase eboot.bin only when it's named in full.
+        guard let program = Self.bootFiles.lazy.compactMap({ name in files.first { $0 == name } ?? files.first { $0.uppercased() == name } }).first else { return nil }
+        let named = sfo?["TITLE_" + language] ?? sfo?["TITLE"] ?? image.map { Titles.display(Titles.clean($0.lastPathComponent)) } ?? serial
+        let title = named.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let localized = root.appendingPathComponent("ICON0_\(language).PNG")
         let icon = PS3File.exists(localized) ? localized : root.appendingPathComponent("ICON0.PNG")
         // Updates can add trophies to a disc which shipped without any.
@@ -153,11 +190,17 @@ struct RPCS3Library {
         for base in roots {
             let folder = base.appendingPathComponent("TROPDIR")
             for id in PS3File.children(folder) where id.range(of: #"^[A-Za-z0-9]{9}_[0-9]{2}$"#, options: .regularExpression) != nil {
-                sets[id] = folder.appendingPathComponent(id + "/TROPHY.TRP")
+                let archive = folder.appendingPathComponent(id + "/TROPHY.TRP")
+                // Like RPCS3, the disc's own when the update has only an empty folder for it.
+                if sets[id] == nil || PS3File.exists(archive) { sets[id] = archive }
             }
         }
-        return RPCS3Game(serial: serial, title: title.isEmpty ? serial : title, root: root, icon: icon, sets: sets)
+        return RPCS3Game(serial: serial, title: title.isEmpty ? serial : title, root: root, icon: icon, sets: sets,
+                         boot: image ?? folder.appendingPathComponent(program), english: sfo?["TITLE_01"])
     }
+
+    /// The other games of a disc that has several (`PS3_GM01`, `PS3_GM02`…).
+    private static func isExtraGame(_ name: String) -> Bool { name.range(of: "^PS3_GM[0-9]{2}$", options: .regularExpression) != nil }
 
     static func validSerial(_ id: String) -> Bool {
         id.range(of: #"^[A-Z0-9]{9}$"#, options: .regularExpression) != nil
@@ -165,17 +208,35 @@ struct RPCS3Library {
 
     func resolve(_ target: String) -> RPCS3Game? {
         let path = target.replacingOccurrences(of: "\\", with: "/")
-        let id = path.replacingOccurrences(of: "%RPCS3_GAMEID%:", with: "").split(separator: "/").first.map(String.init) ?? ""
+        let token = path.replacingOccurrences(of: "%RPCS3_GAMEID%:", with: "").split(separator: "/", maxSplits: 1).map(String.init)
+        let id = token.first ?? ""
         if path.hasPrefix("%RPCS3_GAMEID%:") || path == id && Self.validSerial(id) {
             guard Self.validSerial(id) else { return nil }
-            if let registered = registered[id], let game = game(at: URL(fileURLWithPath: registered)), game.serial == id { return game }
-            if let game = game(at: hdd.appendingPathComponent("game/" + id)), game.serial == id { return game }
+            let known = registered[id].map { URL(fileURLWithPath: $0) }, installed = hdd.appendingPathComponent("game")
+            // What follows the serial is a folder: another game on the same disc, or one installed under another name.
+            if token.count > 1, let game = [known, installed].lazy.compactMap({ $0.flatMap { game(at: $0.appendingPathComponent(token[1])) } }).first { return game }
+            if let game = [known, installed.appendingPathComponent(id)].lazy.compactMap({ $0.flatMap(game(at:)) }).first(where: { $0.serial == id }) { return game }
             return discover().first { $0.serial == id }
+        }
+        // EmuDeck starts the desktop entries RPCS3 makes, by the command in them.
+        if path.lowercased().hasSuffix(".desktop") {
+            guard let bytes = PS3File.read(URL(fileURLWithPath: path), limit: 65_536),
+                  let command = String(decoding: bytes, as: UTF8.self).split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("Exec=") }),
+                  let game = EmulatorLaunch.parse(exe: command.dropFirst(5).replacingOccurrences(of: "%%", with: "%"), launchOptions: "")?.romPath,
+                  !game.lowercased().hasSuffix(".desktop") else { return nil }
+            return resolve(game)
         }
         let vfs = path.replacingOccurrences(of: "%RPCS3_VFS%:", with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if vfs.hasPrefix("dev_hdd0/game/") { return game(at: hdd.appendingPathComponent(String(vfs.dropFirst(9)))) }
-        return game(at: URL(fileURLWithPath: path))
+        let url = URL(fileURLWithPath: path)
+        if let game = game(at: url) { return game }
+        // The program of a game's update: RPCS3 starts the game it belongs to.
+        guard let update = PS3File.read(Self.root(of: url).appendingPathComponent("PARAM.SFO")).flatMap(PS3File.sfo),
+              update["CATEGORY"] == "GD", let id = update["TITLE_ID"], Self.validSerial(id) else { return nil }
+        return resolve(id)
     }
+
+    private static let otherConsoles = Set(Consoles.all.flatMap(\.folders))
 
     func discover(folders: [URL] = []) -> [RPCS3Game] {
         var result = [String: RPCS3Game](), visited = Set<String>()
@@ -184,6 +245,8 @@ struct RPCS3Library {
             guard visited.insert(key).inserted else { return }
             if let game = game(at: root) {
                 if result[game.serial] == nil { result[game.serial] = game }
+                guard PS3Disc(root) == nil else { return }  // RPCS3 starts only an image's first game
+                for name in PS3File.children(root) where Self.isExtraGame(name) { visit(root.appendingPathComponent(name), depth: 0) }
                 return
             }
             guard depth > 0 else { return }
@@ -192,7 +255,10 @@ struct RPCS3Library {
             for name in names where !name.hasPrefix(".") && name != "dev_hdd0" {
                 let child = root.appendingPathComponent(name)
                 var dir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: child.path, isDirectory: &dir), dir.boolValue || name.lowercased().hasSuffix(".iso") {
+                guard FileManager.default.fileExists(atPath: child.path, isDirectory: &dir) else { continue }
+                // Opening a big .chd takes a moment: not the ones in another console's folder.
+                let isImage = name.lowercased().hasSuffix(".iso") || name.lowercased().hasSuffix(".chd") && !Self.otherConsoles.contains(root.lastPathComponent.lowercased())
+                if dir.boolValue || isImage {
                     visit(child, depth: dir.boolValue ? depth - 1 : 0)
                 }
             }

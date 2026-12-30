@@ -171,7 +171,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     #expect(rows.count == 2 && rows.first?.title == "Custom")
     #expect(rows.first?.shortcut == nil)
     let launch = try #require(rows.last?.shortcut)
-    #expect(launch.launchOptions.hasPrefix("--no-gui \""))
+    #expect(launch.launchOptions.contains("--no-gui \""))  // macOS puts its overlay wrapper before it
     #expect(launch.launchOptions.hasSuffix("EBOOT.BIN\""))
     let shortcut = ShortcutInfo(appid: 11, name: "PS3", exe: launch.exe, launchOptions: launch.launchOptions)
     let p = try await bridge.handle(method: "getPanel", params: JSONEncoder().encode(["shortcut": shortcut]))
@@ -205,7 +205,7 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     try write(xml, folder, "TROPCONF.SFM")
     try write(dat(), folder, "TROPUSR.DAT")
     let p = provider.panel(provider.snapshot())
-    #expect(p.summary?.percent == 50 && p.summary?.awardText == "Platinum earned")
+    #expect(p.summary?.percent == 50 && p.achievements.first?.grade == "Platinum")
     #expect(p.achievements.last?.title == "Hidden trophy")
     #expect(p.achievements.last?.group == "Extra & More")
     #expect(p.achievements.last?.localID == "rpcs3:NPWR01234_00:0")
@@ -233,6 +233,32 @@ private func write(_ data: Data, _ root: URL, _ path: String, age: Double = 2) t
     let back = await monitor.poll(provider, appid: 2, start: false)
     #expect(back.unlocks.isEmpty && back.panel?.summary?.percent == 100)
     #expect(PS3File.read(folder.appendingPathComponent("TROPUSR.DAT")) == dat(now))
+}
+
+/// RPCS3 can save a trophy before the first look at a game that just started, and the app can lose track of one: neither may cost a pop-up.
+@Test func ps3EarlyTrophiesAreAnnouncedAndALostGameIsLookedUpAgain() async throws {
+    let dir = tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let (root, folder) = try installed(in: dir)
+    try write(xml, folder, "TROPCONF.SFM")
+    let started = Date(timeIntervalSinceNow: -30)
+    try write(dat(ticks(Date(timeIntervalSinceNow: -10))), folder, "TROPUSR.DAT")  // 0 earned ten seconds ago, 1 long before
+    let lib = RPCS3Library(directory: dir), provider = RPCS3Trophies(library: lib, game: try #require(lib.game(at: root)))
+    #expect(await RPCS3Monitor().poll(provider, appid: 1, start: true, since: started).unlocks == ["rpcs3:NPWR01234_00:0"])
+    #expect(await RPCS3Monitor().poll(provider, appid: 1, start: true, since: Date(timeIntervalSinceNow: -5)).unlocks.isEmpty)
+
+    let bridge = BridgeHandler(services: { nil }, actions: .init(), push: { _ in }, folderFile: dir.appendingPathComponent("app/rom-folder.txt"))
+    _ = try await bridge.configurePS3(.init(directory: dir.path))
+    let game = ShortcutInfo(appid: 5, name: "PS3", exe: "\"\(dir.path)/rpcs3.exe\"", launchOptions: "--no-gui \"\(root.path)\"")
+    struct Poll: Encodable { var shortcut: ShortcutInfo; var start: Bool; var since: Double }
+    func poll(start: Bool) async throws -> [String: Any] {
+        let reply = try await bridge.handle(method: "ps3Poll", params: JSONEncoder().encode(Poll(shortcut: game, start: start, since: started.timeIntervalSince1970)))
+        return try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+    }
+    #expect(try await poll(start: true)["unlocks"] as? [String] == ["rpcs3:NPWR01234_00:0"])
+    _ = try await bridge.configurePS3(.init(profile: "00000001"))  // a change in Settings while it runs
+    #expect(try await poll(start: false)["restart"] as? Bool == true)
+    #expect(try await poll(start: true)["panel"] is [String: Any])
 }
 
 /// An installed digital game with one trophy set, not yet registered for any user.
@@ -487,10 +513,10 @@ private func disc(trophies: Data = trp()) -> [String: Data] {
     let bridge = BridgeHandler(services: { nil }, actions: .init(), push: { _ in }, installed: { found }, folderFile: dir.appendingPathComponent("app/rom-folder.txt"))
     _ = try await bridge.configurePS3(.init(directory: dir.path))
     let row = try #require(bridge.ps3Rows(found, folders: [], shortcuts: []).first)
-    let options = try #require(row.shortcut?.launchOptions)
-    #expect(options.hasSuffix(".iso\""))
+    let added = try #require(row.shortcut)
+    #expect(added.launchOptions.hasSuffix(".iso\""))
     #expect(bridge.ps3Icon(try #require(row.iconPath)) == PS3File.png(png))
-    let line = BridgeHandler.ShortcutLine(exe: "\"\(exe)\"", launchOptions: options, appid: 9, name: "Mine")
+    let line = BridgeHandler.ShortcutLine(exe: added.exe, launchOptions: added.launchOptions, appid: 9, name: "Mine")
     #expect(bridge.ps3Rows(found, folders: [], shortcuts: [line]).first?.appid == 9)
     // Listed once: not again as a ROM of an unknown console.
     let items = Scanner(installed: found, hasher: RomHasher()).scan(folder: roms, existingRomPaths: [], consoleOverrides: [:], emulatorOverrides: [:])
