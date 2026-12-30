@@ -909,7 +909,9 @@
     if (locked.length) rows.push(labelled("Locked Achievements", iconRow(doc, locked), unlocked.length > 0));
     if (p.subsets?.length) rows.push(labelled("Subsets", subsetRow(doc, p), unlocked.length > 0 || locked.length > 0));
     const body = s && el(doc, "div", { class: c(D, "Body") }, rows,
-      el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, "View My Achievements"));
+      el(doc, "div", { style: "display: flex; justify-content: flex-end; align-items: center; gap: 16px" },
+        !current.bpm && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork"),
+        el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, "View My Achievements")));
     return section(doc, p.game.raURL ? "RetroAchievements" : "Trophies", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
   };
 
