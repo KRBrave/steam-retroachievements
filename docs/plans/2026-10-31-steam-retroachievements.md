@@ -1,6 +1,6 @@
 # Steam RetroAchievements Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A macOS menu bar app that draws a Steam-styled RetroAchievements panel on the Steam library pages of emulator shortcuts (RetroArch and six standalone emulators) and can add those games to Steam.
 
@@ -11,7 +11,7 @@
 
 **Tech Stack:** Swift 6.3 and SwiftUI as a Swift Package built with Command Line Tools only, Swift Testing, rcheevos v12.5.0 (C), `URLSessionWebSocketTask`, Security (Keychain), ServiceManagement (login item), plain JavaScript in Steam's browser engine, and Node 22 for one dev script.
 
-**Spec:** `docs/superpowers/specs/2026-10-30-steam-retroachievements-design.md`
+**Spec:** `docs/specs/2026-10-30-steam-retroachievements-design.md`
 
 ## Global Constraints
 
