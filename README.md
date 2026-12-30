@@ -124,6 +124,8 @@ A shortcut with no ROM in its launch options just opens the emulator's menu, so 
 
 RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. The app reads them and shows them in Steam: on the game page, in the activity feed, on Steam's achievements page, in the overlay and in Big Picture. This works without signing in to RetroAchievements, so with RPCS3 games in your library you can close the sign-in dialog.
 
+![A PS3 game's page in Steam with a Platinum, its trophies in the activity feed, and links to RPCS3's compatibility, forum and wiki pages (example progress)](docs/screenshots/ps3-trophies.png)
+
 **Setting up**
 
 1. Start each game once in RPCS3. That installs its trophy set; until then the app shows the list from the game's own files, with nothing earned.
