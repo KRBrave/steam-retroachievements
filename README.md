@@ -69,6 +69,20 @@ You play your retro games through Steam, but their achievements live on a websit
 - **Stays out of the way**: a menu bar app on macOS, a tray icon on Windows, a background program on Linux. Signing in and adding games happen inside Steam.
 - **Updates** with one click: when a new version is out, click **Update Now** (macOS menu bar, Windows tray, or the **RetroAchievements** dialog in Steam). The download is checked against GitHub's fingerprint before anything is replaced, and your sign-in and data stay as they are. If it can't install where the app is, the release page opens instead.
 
+**FEATURES FROM THIS FORK**
+- Added PS3 (RPCS3) and PS4 (shadPS4) trophy support on each game's page and in Steam's achievements view, alongside RetroAchievements
+- Added support for both newer and older shadPS4 trophy files
+- Non-English PS3 and PS4 trophies are shown in English, using the game's own English text or machine translation (Google, with MyMemory as a backup)
+- Added a Translate to English button to force or retry translation
+- Added Steam pop-ups for PS3 and PS4 trophy unlocks (still needs a playtest)
+- Added a button to reveal or hide hidden trophies
+- Added a PS3 and PS4 games section in Add Games for editing their names and artwork
+- Added a Choose artwork button beside View My Achievements
+- PS3 and PS4 games without trophies now say they have no achievements (not .iso games)
+- PS3 and PS4 pages now use the Trophies heading instead of RetroAchievements
+- The Add folder button now appears without waiting for the folder scan to finish
+- The folder scan now skips PS3 and PS4 game folders (otherwise the scan would not complete)
+
 ---
 
 ## 📥 Installation
