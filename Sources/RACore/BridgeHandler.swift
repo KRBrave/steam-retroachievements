@@ -130,7 +130,7 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
     struct SettingsParams: Decodable { var shortcuts: [ShortcutLine]? }
-    struct SettingsResult: Encodable { var ps3: PS3Options; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String? }
+    struct SettingsResult: Encodable { var ps3: PS3Options; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String?; var ps4: PS4Options? = nil }
     struct LocateEmulatorParams: Decodable { var emulator: Emulator; var path: String? }
     struct LocateEmulatorResult: Encodable {
         var path, error: String?
@@ -216,7 +216,7 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: false))
         case "translateTrophies":
             let shortcut = try d.decode(ShortcutParams.self, from: params).shortcut
-            if let trophies = LocalTrophies.panel(for: shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
+            if let trophies = ps4Panel(shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
             if Self.isPS3(shortcut), let provider = ps3Provider(shortcut, detected: detectedRPCS3) {
                 return try encode(await TrophyTranslator.shared.translate(provider.official(provider.panel(provider.snapshot())), force: true))
             }
@@ -247,7 +247,9 @@ public final class BridgeHandler: BridgeHandling {
                                                  let path = launcher.map { $0.args.isEmpty ? $0.exe : "\($0.exe) \($0.args)" }
                                                  return EmulatorStatus(id: e.rawValue, name: e.displayName, installed: launcher != nil, chosen: chosen.contains(e), path: path)
                                              },
-                                             updateVersion: await actions.updateVersion()))
+                                             updateVersion: await actions.updateVersion(), ps4: ps4Options([])))
+        case "configurePS4":
+            return try encode(try await configurePS4(try d.decode(PS4Selection.self, from: params)))
         case "configurePS3":
             return try encode(await configurePS3(d.decode(PS3Selection.self, from: params)))
         case "ps3Progress":
@@ -607,17 +609,7 @@ public final class BridgeHandler: BridgeHandling {
                            status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
-        // PS4 games in Steam, so their name and artwork can be edited here too.
-        let listed = Set((rows + others).compactMap(\.appid))
-        let ps4 = p.shortcuts.compactMap { line -> ScanRow? in
-            guard let appid = line.appid, !listed.contains(appid) else { return nil }
-            let exe = LocalTrophies.unquote(line.exe)
-            let file = exe.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map { $0.lowercased() } ?? ""
-            guard file.contains("shadps") else { return nil }
-            return ScanRow(id: "steam-\(appid)", title: line.name ?? "PlayStation 4 game", folder: (exe as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: "PlayStation 4",
-                           emulator: "shadps4", emulatorChoices: [Choice(id: "shadps4", name: "shadPS4")], appid: appid)
-        }
+        let ps4 = ps4Rows(p.shortcuts)
         return ScanResult(folders: folders, items: rows + others + ps4)
     }
 
@@ -686,7 +678,7 @@ public final class BridgeHandler: BridgeHandling {
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
         // shadPS4 trophies are local files: no RetroAchievements sign-in needed.
-        if let trophies = LocalTrophies.panel(for: shortcut) { return await TrophyTranslator.shared.translate(trophies) }
+        if let trophies = ps4Panel(shortcut) { return await TrophyTranslator.shared.translate(trophies) }
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }

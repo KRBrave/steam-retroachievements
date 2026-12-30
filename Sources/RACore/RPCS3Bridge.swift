@@ -131,7 +131,7 @@ extension BridgeHandler {
     /// A game's own icon or background, as the scan named it. Rows ask when they come into view: a whole library's icons don't fit in one reply.
     func ps3Icon(_ path: String) -> String? {
         let url = URL(fileURLWithPath: path)
-        guard url.lastPathComponent.range(of: #"^(ICON0(_[0-9]{2})?|PIC1)\.PNG$"#, options: .regularExpression) != nil else { return nil }
+        guard url.lastPathComponent.range(of: #"^(ICON0(_[0-9]{2})?|PIC1)\.PNG$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         return PS3File.png(PS3File.read(url, limit: 8 << 20))
     }
 }

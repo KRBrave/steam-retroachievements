@@ -14,14 +14,14 @@ public enum LocalTrophies {
     struct TrophySet { var npId, title: String; var trophies: [Trophy] }
 
     /// nil when the shortcut doesn't start shadPS4, so RetroAchievements handles it as before.
-    public static func panel(for shortcut: ShortcutInfo, appData: String? = ProcessInfo.processInfo.environment["APPDATA"]) -> PanelPayload? {
+    public static func panel(for shortcut: ShortcutInfo, appData: String? = ProcessInfo.processInfo.environment["APPDATA"], data: URL? = nil, user: String? = nil) -> PanelPayload? {
         let exe = unquote(shortcut.exe)
         let file = exe.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map { $0.lowercased() } ?? ""
         guard file.contains("shadps") else { return nil }
         let folder = URL(fileURLWithPath: exe).deletingLastPathComponent()
         let args = tokens(shortcut.launchOptions)
-        var sets = shadSets(folder, args, appData)
-        if sets.isEmpty { sets = oldShadSets(folder, args, appData) }
+        var sets = shadSets(folder, args, appData, data, user)
+        if sets.isEmpty { sets = oldShadSets(folder, args, appData, data) }
         if sets.isEmpty, hasNoTrophies(args) {
             var out = PanelPayload(state: "noSet")
             out.message = "This PS4 game has no achievements."
@@ -49,7 +49,7 @@ public enum LocalTrophies {
 
     // MARK: - shadPS4
 
-    static func shadSets(_ exeFolder: URL, _ args: [String], _ appData: String?) -> [TrophySet] {
+    static func shadSets(_ exeFolder: URL, _ args: [String], _ appData: String?, _ data: URL? = nil, _ user: String? = nil) -> [TrophySet] {
         var npIds: [String] = []
         for arg in args where exists(URL(fileURLWithPath: arg)) {
             var dir = URL(fileURLWithPath: arg)
@@ -58,15 +58,15 @@ public enum LocalTrophies {
                 dir = dir.deletingLastPathComponent()
             }
         }
-        var roots = [exeFolder.appendingPathComponent("user")]
-        if let appData { roots.append(URL(fileURLWithPath: appData).appendingPathComponent("shadPS4")) }
+        var roots = data.map { [$0] } ?? [exeFolder.appendingPathComponent("user")]
+        if data == nil, let appData { roots.append(URL(fileURLWithPath: appData).appendingPathComponent("shadPS4")) }
         return npIds.compactMap { npId -> TrophySet? in
             for root in roots {
                 let base = root.appendingPathComponent("trophy/\(npId)")
                 let names = ["TROP_01.XML", "TROP_18.XML", "TROP.XML"].compactMap { try? String(contentsOf: base.appendingPathComponent("Xml/\($0)"), encoding: .utf8) }
                 guard let xml = names.first else { continue }
                 let home = root.appendingPathComponent("home")
-                let saves = list(home).map { home.appendingPathComponent("\($0)/trophy/\(npId).xml") }.filter(exists)
+                let saves = list(home).filter { user == nil || $0 == user }.map { home.appendingPathComponent("\($0)/trophy/\(npId).xml") }.filter(exists)
                 let save = saves.max { modified($0) < modified($1) }.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
                 var unlocks: [Int: Int] = [:]
                 for (a, _) in elements("trophy", in: save) where a["unlockstate"] == "true" {
@@ -85,7 +85,7 @@ public enum LocalTrophies {
     }
 
     /// Older shadPS4 (up to about 0.12): user/game_data/<title id>/TrophyFiles/trophyNN, with unlocks written into TROP.XML.
-    static func oldShadSets(_ exeFolder: URL, _ args: [String], _ appData: String?) -> [TrophySet] {
+    static func oldShadSets(_ exeFolder: URL, _ args: [String], _ appData: String?, _ data: URL? = nil) -> [TrophySet] {
         var ids: [String] = []
         for arg in args where ids.isEmpty {
             // The title id comes from the game's param.sfo, else from the arguments themselves ("-g CUSA00001").
@@ -97,8 +97,8 @@ public enum LocalTrophies {
             if ids.isEmpty { ids = titleIds(arg) }
         }
         guard let id = ids.first else { return [] }
-        var roots = [exeFolder.appendingPathComponent("user")]
-        if let appData { roots.append(URL(fileURLWithPath: appData).appendingPathComponent("shadPS4")) }
+        var roots = data.map { [$0] } ?? [exeFolder.appendingPathComponent("user")]
+        if data == nil, let appData { roots.append(URL(fileURLWithPath: appData).appendingPathComponent("shadPS4")) }
         for root in roots {
             let base = root.appendingPathComponent("game_data/\(id)/TrophyFiles")
             let sets = list(base).sorted().compactMap { name -> TrophySet? in

@@ -2394,6 +2394,36 @@
               : "Install the PS3 firmware in RPCS3 to use its trophy icons.")), iconsState, icons),
           ps3Error]);
       }
+      if (s.ps4) {
+        const ps = s.ps4, ps4Error = el(doc, "div", { class: "sra-error", role: "alert" });
+        const save = safe(async (change) => {
+          ps4Error.textContent = "";
+          const result = await call("configurePS4", change, 600000);
+          if (result.error) { ps4Error.textContent = result.error; return; }
+          draw();
+        });
+        const chooseFolder = async (use) => {
+          const { path } = await call("chooseFolder", {}, 600000);
+          if (path) save(use(path));
+        };
+        const line = (title, detail, ...buttons) => el(doc, "div", { class: "sra-line" },
+          el(doc, "div", { class: "sra-row-main" }, title, el(doc, "div", { class: "sra-muted sra-cut", title: detail }, detail)), ...buttons);
+        const button = (text, onclick) => el(doc, "button", { class: "sra-link", onclick }, text);
+        const profiles = el(doc, "select", { class: "sra-input", "aria-label": "shadPS4 user", onchange: () => save({ profile: profiles.value }) },
+          el(doc, "option", { value: "" }, "Whoever played last"), ps.profiles.map((id) => el(doc, "option", { value: id }, id)));
+        profiles.value = ps.profile ?? "";
+        section("ps4", "PlayStation 4", ps, [head(doc, "PlayStation 4 trophies and games"),
+          el(doc, "div", { class: "sra-muted" }, "Read locally from shadPS4."),
+          line("shadPS4 program", ps.program ?? "Taken from your shadPS4 games in Steam. Locate it to add new games.",
+            button(ps.program ? "Change…" : "Locate…", () => save({ locate: true })), ps.customProgram && button("Automatic", () => save({ program: "" }))),
+          line("shadPS4 data folder", ps.path ?? "Not found", button("Choose folder…", safe(() => chooseFolder((path) => ({ directory: path })))),
+            ps.custom && button("Automatic", () => save({ directory: "" }))),
+          el(doc, "label", { class: "sra-line" }, "Trophy user", profiles),
+          head(doc, "Game folders"),
+          ...ps.folders.map((f) => line(f.path, f.fromEmulator ? "Set in shadPS4" : "Added here", !f.fromEmulator && button("Remove", () => save({ removeFolder: f.path })))),
+          button("Add folder…", safe(() => chooseFolder((path) => ({ addFolder: path })))),
+          ps4Error]);
+      }
       const appSwitch = (title, method, on, detail) => {
         const state = el(doc, "span", {}, on ? "On" : "Off");
         const input = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": title, onchange: async () => {

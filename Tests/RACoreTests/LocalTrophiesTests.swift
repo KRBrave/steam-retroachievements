@@ -73,6 +73,20 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(panel.subsets.first?.achievements.first?.id == 1000)
 }
 
+@Test func findsShadPs4Games() throws {
+    let root = temp()
+    for name in ["CUSA00001", "CUSA00001-patch"] {
+        try write(Data(), root.appendingPathComponent("games/\(name)/eboot.bin"))
+        try write(Data(), root.appendingPathComponent("games/\(name)/sce_sys/param.sfo"))
+    }
+    let games = root.appendingPathComponent("games").path
+    let json = try JSONSerialization.data(withJSONObject: ["General": ["install_dirs": [["path": games, "enabled": true]]]])
+    try write(json, root.appendingPathComponent("data/config.json"))
+    let dirs = PS4Library.installDirs(root.appendingPathComponent("data"))
+    #expect(dirs == [games])
+    #expect(PS4Library.games(in: dirs).map(\.titleId) == ["CUSA00001"])
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }
