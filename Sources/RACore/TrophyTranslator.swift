@@ -14,7 +14,7 @@ actor TrophyTranslator {
         send: { request in
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else { throw NSError(domain: "Google", code: status, userInfo: [NSLocalizedDescriptionKey: "Google answered with HTTP \(status)"]) }
+            guard status == 200 else { throw NSError(domain: "Translator", code: status, userInfo: [NSLocalizedDescriptionKey: "the translator answered with HTTP \(status)"]) }
             return data
         })
 
@@ -23,6 +23,7 @@ actor TrophyTranslator {
     private var cache: [String: String]
     private var retryAt = Date.distantPast
     private var lastFailure: String?
+    private var googleRetryAt = Date.distantPast
 
     init(file: URL?, send: @escaping Send) {
         self.file = file
@@ -40,9 +41,11 @@ actor TrophyTranslator {
         }
         if force {
             retryAt = .distantPast
+            googleRetryAt = .distantPast
             for text in texts.map(Self.oneLine) where cache[text] == text { cache[text] = nil }
         }
-        let failure = await fetch(texts)
+        let isEnglish = texts.allSatisfy { $0.unicodeScalars.allSatisfy { $0.isASCII || !$0.properties.isAlphabetic } }
+        let failure = force || !isEnglish ? await fetch(texts) : nil
 
         var out = panel
         out.canTranslate = true
@@ -50,7 +53,7 @@ actor TrophyTranslator {
         if let failure {
             out.translationNote = "Translation failed: \(failure)"
         } else if force {
-            out.translationNote = changed == 0 ? "Google returned this text unchanged." : "Translated \(changed) texts."
+            out.translationNote = changed == 0 ? "The text came back unchanged." : "Translated \(changed) texts."
         }
         let table = cache
         let english = { (s: String) -> String in table[TrophyTranslator.oneLine(s)] ?? s }
@@ -67,39 +70,88 @@ actor TrophyTranslator {
         return out
     }
 
-    /// The reason when it failed.
+    /// The reason when it failed. Google first; while it refuses, MyMemory (free, 5,000 characters a day).
     private func fetch(_ texts: [String]) async -> String? {
         var seen = Set<String>()
         let wanted = texts.map(Self.oneLine).filter { !$0.isEmpty && cache[$0] == nil && seen.insert($0).inserted }
         guard !wanted.isEmpty else { return nil }
-        guard Date() >= retryAt else { return lastFailure }
-        // A few lines per request, one text per line.
-        var batches: [[String]] = [[]], length = 0
-        for text in wanted {
-            if length + text.count > 1000, !batches[batches.count - 1].isEmpty { batches.append([]); length = 0 }
-            batches[batches.count - 1].append(text)
-            length += text.count
-        }
-        lastFailure = nil
-        do {
-            for batch in batches {
-                let lines = try await request(batch.joined(separator: "\n"))
-                if lines.count == batch.count {
+        var failure: String?
+        if Date() >= googleRetryAt {
+            do {
+                for batch in Self.batches(wanted, bytes: 2500) {
+                    let lines = try await request(batch.joined(separator: "\n"))
+                    // Never fall back to one request per text here: that burst is what gets an address refused.
+                    guard lines.count == batch.count else { throw URLError(.cannotParseResponse) }
                     for (from, to) in zip(batch, lines) { cache[from] = to }
-                } else {
-                    // The lines didn't come back one for one: ask for each by itself.
-                    for text in batch { cache[text] = try await request(text).joined(separator: " ") }
+                    save()
                 }
+            } catch {
+                googleRetryAt = Date().addingTimeInterval(3600)
+                failure = error.localizedDescription
             }
+        }
+        let left = wanted.filter { cache[$0] == nil }
+        guard !left.isEmpty else { return nil }
+        guard Date() >= retryAt else { return lastFailure }
+        // MyMemory has to be told the language. The whole set is in one, so judge it from all the texts.
+        guard let language = Self.language(texts.joined()) else { return failure ?? "Google is refusing requests for now" }
+        do {
+            for batch in Self.batches(left, bytes: 450) {
+                var lines = try await myMemory(batch.joined(separator: "\n"), from: language)
+                if lines.count != batch.count {
+                    lines = []
+                    for text in batch { lines.append(try await myMemory(text, from: language).joined(separator: " ")) }
+                }
+                for (from, to) in zip(batch, lines) { cache[from] = to }
+                save()
+            }
+            lastFailure = nil
         } catch {
-            retryAt = Date().addingTimeInterval(60)  // offline or refused: show the original for now
+            retryAt = Date().addingTimeInterval(600)
             lastFailure = error.localizedDescription
+            return lastFailure
         }
-        if let file {
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? JSONEncoder().encode(cache).write(to: file, options: .atomic)
+        return nil
+    }
+
+    private func save() {
+        guard let file else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode(cache).write(to: file, options: .atomic)
+    }
+
+    static func batches(_ texts: [String], bytes: Int) -> [[String]] {
+        var out: [[String]] = [], size = 0
+        for text in texts {
+            let n = text.utf8.count + 1
+            if out.isEmpty || size + n > bytes { out.append([]); size = 0 }
+            out[out.count - 1].append(text)
+            size += n
         }
-        return lastFailure
+        return out
+    }
+
+    /// Only the scripts that give the language away; nil for Latin ones.
+    static func language(_ text: String) -> String? {
+        let has = { (range: ClosedRange<UInt32>) in text.unicodeScalars.contains { range.contains($0.value) } }
+        if has(0x3040...0x30FF) { return "ja" }
+        if has(0xAC00...0xD7AF) { return "ko" }
+        if has(0x0400...0x04FF) { return "ru" }
+        if has(0x4E00...0x9FFF) { return "zh" }
+        return nil
+    }
+
+    private func myMemory(_ text: String, from language: String) async throws -> [String] {
+        var parts = URLComponents(string: "https://api.mymemory.translated.net/get")!
+        parts.queryItems = [.init(name: "q", value: text), .init(name: "langpair", value: "\(language)|en"), .init(name: "mt", value: "1")]
+        var request = URLRequest(url: parts.url!)
+        request.timeoutInterval = 15
+        guard let root = try JSONSerialization.jsonObject(with: try await send(request)) as? [String: Any],
+              "\(root["responseStatus"] ?? "")" == "200",
+              let translated = (root["responseData"] as? [String: Any])?["translatedText"] as? String else {
+            throw NSError(domain: "MyMemory", code: 0, userInfo: [NSLocalizedDescriptionKey: "MyMemory refused too (its daily free limit may be used up)"])
+        }
+        return translated.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
     }
 
     private func request(_ text: String) async throws -> [String] {
@@ -110,11 +162,7 @@ actor TrophyTranslator {
         post.httpMethod = "POST"
         post.setValue("application/x-www-form-urlencoded;charset=UTF-8", forHTTPHeaderField: "Content-Type")
         post.httpBody = Data(query.utf8)
-        do { return try await lines(post) } catch {
-            // Some networks refuse the POST: the same request as a plain address.
-            guard let url = URL(string: base + "&" + query) else { throw error }
-            return try await lines(URLRequest(url: url))
-        }
+        return try await lines(post)
     }
 
     private func lines(_ original: URLRequest) async throws -> [String] {

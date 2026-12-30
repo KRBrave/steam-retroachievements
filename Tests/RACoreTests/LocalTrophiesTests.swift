@@ -92,6 +92,18 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(out.achievements.first?.description == "Text")
 }
 
+@Test func usesMyMemoryWhenGoogleRefuses() async throws {
+    let translator = TrophyTranslator(file: nil) { request in
+        if request.url?.host == "translate.googleapis.com" { throw URLError(.badServerResponse) }
+        return Data(#"{"responseStatus":200,"responseData":{"translatedText":"Title"}}"#.utf8)
+    }
+    var panel = PanelPayload(state: "matched")
+    panel.game = .init(id: -1, title: "ゲーム", consoleName: "PlayStation 3", iconURL: "", raURL: "", details: [])
+    let out = await translator.translate(panel)
+    #expect(out.game?.title == "Title")
+    #expect(out.translationNote == nil)
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }
