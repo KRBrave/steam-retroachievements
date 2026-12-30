@@ -2308,12 +2308,12 @@
       const term = filter.value.toLowerCase().trim(), items = [...st.items, ...playedItems()];
       listed = libraryIds();
       visible = items.filter((it) => !term || `${gameName(it)} ${it.consoleName ?? ""} ${it.id}`.toLowerCase().includes(term));
-      const installed = visible.filter((it) => it.appid), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
-      visible = [...fresh, ...missing, ...installed];
+      const ps = visible.filter((it) => it.appid && /^PlayStation [34]$/.test(it.consoleName ?? "")), installed = visible.filter((it) => it.appid && !ps.includes(it)), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
+      visible = [...fresh, ...ps, ...missing, ...installed];
       for (const it of items) it.inView = false;
       observer?.disconnect();
       const children = [];
-      for (const [title, games] of [["Games to add", fresh], [null, missing], ["Already in Steam", installed]]) {
+      for (const [title, games] of [["Games to add", fresh], ["PS3 and PS4 games", ps], [null, missing], ["Already in Steam", installed]]) {
         if (!games.length) continue;
         children.push(el(doc, "div", { class: "sra-head sra-columns" }, title ? el(doc, "span", {}, `${title} · ${games.length}`) : playedTitle,
           !artwork.on && ["Console", title ? "Emulator" : "Achievements", "Status"].map((label) => el(doc, "span", {}, label)), !title && playedAll));
@@ -2629,7 +2629,7 @@
   // Since client 1797451042 Steam loads achievement icons from its own disk cache, by file name: ours are whole URLs and stay as they are.
   const iconURL = window.urlStore?.BuildCachedAchievementIconURL?.sraOriginal ?? window.urlStore?.BuildCachedAchievementIconURL;
   if (iconURL) {
-    urlStore.BuildCachedAchievementIconURL = function (appid, icon) { return /^https:/.test(icon) ? icon : iconURL.call(this, appid, icon); };
+    urlStore.BuildCachedAchievementIconURL = function (appid, icon) { return /^(https|data):/.test(icon) ? icon : iconURL.call(this, appid, icon); };
     urlStore.BuildCachedAchievementIconURL.sraOriginal = iconURL;
   }
   // Steam hides the overlay toolbar's Achievements button for every shortcut; one with RA achievements gets it back.
@@ -3322,9 +3322,22 @@
           if (panel?.state === "error") throw new Error(panel.message);  // RA is unreachable: ask again, or the whole session has no toasts
           s.matched = panel?.state === "matched";
           if (!s.matched) continue;
+          s.local = panel.game.id < 0;
+          s.shortcut = shortcut;
           s.gameIds = lbGameIds(panel);
           s.icon = panel.game.iconURL;
           s.rarity = new Map(setsOf(panel).flatMap((sp) => sp.achievements ?? []).map((r) => [String(r.id), r.rarity]));
+        }
+        if (s.local) {
+          s.next = Date.now() + 10000;
+          const panel = await call("getPanel", { shortcut: s.shortcut }, 180000);
+          const fresh = (panel?.achievements ?? []).filter((r) => r.unlocked && r.unlockedAt >= s.since - 60 && !toasted.has(`${appid}:${r.id}:${r.unlockedAt}`));
+          for (const r of fresh) {
+            toasted.add(`${appid}:${r.id}:${r.unlockedAt}`);
+            toast(appid, { id: r.id, title: r.title, description: r.description, image: r.badgeURL, date: r.unlockedAt });
+          }
+          if (fresh.length) feedSteam(appid, panel);
+          continue;
         }
         for (const u of await call("unlocks", { since: s.since })) {
           const key = `${u.id}:${u.date}`;

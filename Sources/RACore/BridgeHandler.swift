@@ -563,7 +563,20 @@ public final class BridgeHandler: BridgeHandling {
                            status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
-        return ScanResult(folders: folders, items: rows + others)
+        // PS3 and PS4 games in Steam, so their name and artwork can be edited here too.
+        let listed = Set((rows + others).compactMap(\.appid))
+        let trophyGames = p.shortcuts.compactMap { line -> ScanRow? in
+            guard let appid = line.appid, !listed.contains(appid) else { return nil }
+            let exe = LocalTrophies.unquote(line.exe)
+            let file = exe.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map { $0.lowercased() } ?? ""
+            let ps3 = file.contains("rpcs3")
+            guard ps3 || file.contains("shadps") else { return nil }
+            let id = ps3 ? "rpcs3" : "shadps4"
+            return ScanRow(id: "steam-\(appid)", title: line.name ?? "PlayStation game", folder: (exe as NSString).deletingLastPathComponent,
+                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: ps3 ? "PlayStation 3" : "PlayStation 4",
+                           emulator: id, emulatorChoices: [Choice(id: id, name: ps3 ? "RPCS3" : "shadPS4")], appid: appid)
+        }
+        return ScanResult(folders: folders, items: rows + others + trophyGames)
     }
 
     private func romCandidates(_ p: RomCandidatesParams) -> RomCandidatesResult {

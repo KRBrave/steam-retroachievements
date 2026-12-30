@@ -295,6 +295,10 @@ public struct Scanner: Sendable {
             let key = dir.resolvingSymlinksInPath().standardizedFileURL.path
             guard visited.insert(key).inserted,
                   let names = try? manager.contentsOfDirectory(atPath: dir.path) else { continue }
+            // PS3 and PS4 game dumps hold thousands of large files and no RetroAchievements ROMs: don't walk or hash them.
+            let lower = Set(names.map { $0.lowercased() })
+            if !lower.isDisjoint(with: ["ps3_game", "ps3_disc.sfb", "sce_sys", "dev_hdd0", "rpcs3.exe", "shadps4.exe"])
+                || lower.isSuperset(of: ["usrdir", "param.sfo"]) { continue }
             for name in names where !name.hasPrefix(".") {
                 let child = dir.appendingPathComponent(name)
                 var isDirectory: ObjCBool = false
