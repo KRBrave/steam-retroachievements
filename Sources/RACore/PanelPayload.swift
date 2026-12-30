@@ -47,6 +47,8 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var unlockedAt: Int?
         /// Can be permanently missed and is still locked.
         public var missable: Bool
+        /// The real text of a masked hidden trophy, shown on request.
+        public var secretTitle: String? = nil, secretDescription: String? = nil
     }
 
     init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {

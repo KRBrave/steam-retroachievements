@@ -45,10 +45,12 @@ public enum LocalTrophies {
         }
         guard var dir = game else { return [] }
         var npIds: [String] = []
+        var tropDir: URL?
         // Up from EBOOT.BIN to the folder that has TROPDIR (disc: PS3_GAME, installed: the serial's folder).
         for _ in 0..<4 where npIds.isEmpty {
             for sub in ["TROPDIR", "PS3_GAME/TROPDIR"] where npIds.isEmpty {
                 npIds = list(dir.appendingPathComponent(sub)).filter { $0.hasPrefix("NPWR") }.sorted()
+                if !npIds.isEmpty { tropDir = dir.appendingPathComponent(sub) }
             }
             dir = dir.deletingLastPathComponent()
         }
@@ -60,14 +62,35 @@ public enum LocalTrophies {
             guard let folder = folders.max(by: { modified($0.appendingPathComponent("TROPUSR.DAT")) < modified($1.appendingPathComponent("TROPUSR.DAT")) }),
                   let xml = try? String(contentsOf: folder.appendingPathComponent("TROPCONF.SFM"), encoding: .utf8) else { return nil }
             let unlocks = tropusr((try? Data(contentsOf: folder.appendingPathComponent("TROPUSR.DAT"))) ?? Data())
+            let trp = tropDir.flatMap { try? Data(contentsOf: $0.appendingPathComponent("\(npId)/TROPHY.TRP"), options: .mappedIfSafe) }
+            let english = ["TROP_01.SFM", "TROP_18.SFM"].lazy.compactMap { name in trp.flatMap { trpEntry(name, $0) } }.first ?? ""
+            var texts: [Int: String] = [:]
+            for (a, body) in elements("trophy", in: english) { if let id = a["id"].flatMap({ Int($0) }) { texts[id] = body } }
             let trophies = elements("trophy", in: xml).compactMap { a, body -> Trophy? in
                 guard let id = a["id"].flatMap({ Int($0) }) else { return nil }
-                return Trophy(id: id, name: child("name", body), detail: child("detail", body), grade: a["ttype"] ?? "",
+                let text = texts[id] ?? body
+                return Trophy(id: id, name: child("name", text), detail: child("detail", text), grade: a["ttype"] ?? "",
                               hidden: a["hidden"] == "yes", unlockedAt: unlocks[id],
                               icon: folder.appendingPathComponent(String(format: "TROP%03d.PNG", id)))
             }
             return TrophySet(npId: npId, title: child("title-name", xml), trophies: trophies)
         }
+    }
+
+    /// One file out of a PS3 TROPHY.TRP (layout from RPCS3's Loader/TRP.h).
+    static func trpEntry(_ name: String, _ data: Data) -> String? {
+        let d = Data(data)
+        func be(_ at: Int, _ n: Int) -> UInt64 { d[at..<at + n].reduce(0) { $0 << 8 | UInt64($1) } }
+        guard d.count >= 64, be(0, 4) == 0xDCA24D00 else { return nil }
+        for i in 0..<min(Int(be(16, 4)), 1024) {
+            let e = 64 + i * 64
+            guard e + 64 <= d.count else { break }
+            guard String(decoding: d[e..<e + 32].prefix { $0 != 0 }, as: UTF8.self) == name else { continue }
+            let offset = be(e + 32, 8), size = be(e + 40, 8)
+            guard offset <= UInt64(d.count), size <= UInt64(d.count) - offset else { return nil }
+            return String(decoding: d[Int(offset)..<Int(offset + size)], as: UTF8.self)
+        }
+        return nil
     }
 
     /// Unlocked trophy ids and times from TROPUSR.DAT (big-endian; layout from RPCS3's Loader/TROPUSR.h).
@@ -109,7 +132,7 @@ public enum LocalTrophies {
         return npIds.compactMap { npId -> TrophySet? in
             for root in roots {
                 let base = root.appendingPathComponent("trophy/\(npId)")
-                let names = ["TROP_01.XML", "TROP.XML"].compactMap { try? String(contentsOf: base.appendingPathComponent("Xml/\($0)"), encoding: .utf8) }
+                let names = ["TROP_01.XML", "TROP_18.XML", "TROP.XML"].compactMap { try? String(contentsOf: base.appendingPathComponent("Xml/\($0)"), encoding: .utf8) }
                 guard let xml = names.first else { continue }
                 let home = root.appendingPathComponent("home")
                 let saves = list(home).map { home.appendingPathComponent("\($0)/trophy/\(npId).xml") }.filter(exists)
@@ -149,12 +172,16 @@ public enum LocalTrophies {
             let base = root.appendingPathComponent("game_data/\(id)/TrophyFiles")
             let sets = list(base).sorted().compactMap { name -> TrophySet? in
                 let folder = base.appendingPathComponent(name)
-                guard let xml = try? String(contentsOf: folder.appendingPathComponent("Xml/TROP.XML"), encoding: .utf8) else { return nil }
+                guard let xml = ["TROP_01.XML", "TROP_18.XML", "TROP.XML"].lazy.compactMap({ try? String(contentsOf: folder.appendingPathComponent("Xml/\($0)"), encoding: .utf8) }).first else { return nil }
+                // Unlocks are only written to TROP.XML.
+                let saved = (try? String(contentsOf: folder.appendingPathComponent("Xml/TROP.XML"), encoding: .utf8)) ?? xml
+                var states: [Int: [String: String]] = [:]
+                for (a, _) in elements("trophy", in: saved) { if let n = a["id"].flatMap({ Int($0) }) { states[n] = a } }
                 let trophies = elements("trophy", in: xml).compactMap { a, body -> Trophy? in
                     guard let number = a["id"].flatMap({ Int($0) }) else { return nil }
                     var time: Int?
-                    if a["unlockstate"] == "true" {
-                        let stamp = a["timestamp"].flatMap { Int($0) } ?? 0
+                    if states[number]?["unlockstate"] == "true" {
+                        let stamp = states[number]?["timestamp"].flatMap { Int($0) } ?? 0
                         // Either Unix seconds or microseconds since year 1.
                         time = stamp > 1_000_000_000_000 ? stamp / 1_000_000 - 62_135_596_800 : stamp
                     }
@@ -202,7 +229,8 @@ public enum LocalTrophies {
                     points: value, badgeURL: icon, unlocked: unlocked, hardcore: false,
                     unlockedText: unlocked ? date.map { "Unlocked " + full.string(from: $0) } ?? "Unlocked" : nil,
                     rarityText: grades[t.grade].map { $0 + " trophy" }, unlockedDay: date.map(day), rarity: nil,
-                    unlockedAt: unlocked ? t.unlockedAt : nil, missable: false)))
+                    unlockedAt: unlocked ? t.unlockedAt : nil, missable: false,
+                    secretTitle: secret ? t.name : nil, secretDescription: secret ? t.detail : nil)))
             }
         }
         // Newest unlocks first, then the locked ones in trophy order, as for RetroAchievements.

@@ -144,6 +144,8 @@ public struct Scanner: Sendable {
                                        "auto", "rtc", "sub", "ips", "bps", "ups", "xdelta"]  // auto: RetroArch's game.state.auto
     let installed: Installed
     let hasher: Fingerprinting
+    /// Identifying unsorted files by content stops here, so one scan can't run on for ever.
+    private let hashUntil = Date().addingTimeInterval(30)
 
     public init(installed: Installed, hasher: Fingerprinting) { self.installed = installed; self.hasher = hasher }
 
@@ -278,6 +280,7 @@ public struct Scanner: Sendable {
     private func console(for url: URL, root: URL, overrides: [String: Int]) -> Int? {
         if let c = folderConsole(for: url, root: root) { return c }
         if let c = overrides[url.deletingLastPathComponent().path] { return c }
+        if Date() > hashUntil { return nil }
         let fps = Set(hasher.allFingerprints(romPath: url.path).map(\.consoleId))
         return fps.count == 1 ? fps.first : nil
     }

@@ -911,10 +911,19 @@
     const body = s && el(doc, "div", { class: c(D, "Body") }, rows,
       el(doc, "div", { style: "display: flex; justify-content: flex-end; align-items: center; gap: 16px" },
         !current.bpm && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork"),
+        p.achievements.some((r) => r.secretTitle != null) && el(doc, "button", { class: "sra-link", onclick: () => {
+          if (!revealed.delete(current.appid)) revealed.add(current.appid);
+          render(current.payload);
+        } }, revealed.has(current.appid) ? "Hide hidden trophies" : "Reveal hidden trophies"),
         el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, "View My Achievements")));
     return section(doc, p.game.raURL ? "RetroAchievements" : "Trophies", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
   };
 
+
+  // Hidden trophies stay masked until the reader asks to see them, per game.
+  const revealed = new Set();
+  const unmask = (appid, p) => !p?.achievements?.some((r) => r.secretTitle != null) ? p : { ...p, achievements: p.achievements.map((r) =>
+    r.secretTitle == null ? r : { ...r, title: revealed.has(appid) ? r.secretTitle : "Hidden trophy", description: revealed.has(appid) ? r.secretDescription : "" }) };
 
   const pointsText = (p) => [p.summary.pointsText, p.summary.hardcoreText].filter(Boolean).join(" · ");
 
@@ -976,6 +985,7 @@
   const render = (payload) => {
     const doc = steamUI.doc();
     if (!doc || !current) return;
+    payload = unmask(current.appid, payload);
     current.payload = payload;
     feedSteam(current.appid, payload);
     if (payload.game) { ensureLeaderboards(payload); ensureCommunity(payload); }
@@ -2370,11 +2380,14 @@
       entry.hidden = !!rows.length;
     };
     let scanId = 0;
+    // The folder list and its buttons must not wait for the scan: a slow scan would hide them.
+    const loadFolders = safe(async () => drawFolders(await call("romFolders", {}, 30000)));
     const scan = safe(async (text = "") => {
       const mine = ++scanId;
       st.busy = true;
       drawFooter("Scanning…");
       try {
+        await loadFolders();
         const r = await call("scanGames", { shortcuts: [...await listShortcuts(), ...st.added],
           consoleOverrides: st.consoleOverrides, emulatorOverrides: st.emulatorOverrides }, 180000);
         if (mine !== scanId || !layout.isConnected) return;
@@ -2653,6 +2666,7 @@
     toolbarButton = { def, visible };
   };
   const feedSteam = (appid, p) => {
+    p = unmask(appid, p);
     const store = steamUI.achievementStore();
     if (!store || p?.state === "error") return;  // a failed fetch keeps what Steam already shows
     const steamid = window.App?.m_CurrentUser?.strSteamID, main = steamid ? toRows(p) : [];  // the queries are kept per Steam account

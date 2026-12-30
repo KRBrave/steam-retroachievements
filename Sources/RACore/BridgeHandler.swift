@@ -278,6 +278,8 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(try await artworkURLs(p))
         case "addRomFolder":
             return try encode(SignInResult(error: addRomFolder(try d.decode(PathParams.self, from: params).path)))
+        case "romFolders":
+            return try encode(romFolders())
         case "removeRomFolder":
             let path = Self.folderPath(try d.decode(PathParams.self, from: params).path)
             saveFolders(savedFolders().filter { $0 != path })
