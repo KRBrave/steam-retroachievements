@@ -31,7 +31,7 @@ typedef struct {
   uint8_t* hunk;
   int64_t hunk_number;
   track_t track;
-} handle_t;
+} track_reader_t;
 
 static int parse_type(const char* type, track_t* t) {
   static const struct { const char* name; int data; int offset; } types[] = {
@@ -93,7 +93,7 @@ static void layout(track_t* tracks, int count, int gdrom) {
 }
 
 static void close_track(void* track_handle) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   if (!h) return;
   if (h->chd) chd_close(h->chd);
   free(h->hunk);
@@ -105,7 +105,7 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
   chd_file* chd = NULL;
   if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) return NULL;
 
-  handle_t* h = (handle_t*)calloc(1, sizeof(handle_t));
+  track_reader_t* h = (track_reader_t*)calloc(1, sizeof(track_reader_t));
   if (!h) { chd_close(chd); return NULL; }
   h->chd = chd;
   h->hunk_number = -1;
@@ -144,12 +144,12 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
 }
 
 static uint32_t first_track_sector(void* track_handle) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   return h ? (uint32_t)h->track.first : 0;
 }
 
 static size_t read_sector(void* track_handle, uint32_t sector, void* buffer, size_t requested_bytes) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   uint8_t* out = (uint8_t*)buffer;
   size_t total = 0;
   if (!h) return 0;
