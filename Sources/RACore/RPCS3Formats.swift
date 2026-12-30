@@ -251,7 +251,7 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
                 parser.abortParsing()
                 return
             }
-            trophy = Entry(id: id, grade: grade, hidden: a["hidden"] == "y", group: a["gid"])
+            trophy = Entry(id: id, grade: grade, hidden: a["hidden"]?.hasPrefix("y") == true, group: a["gid"])
         default: break
         }
     }

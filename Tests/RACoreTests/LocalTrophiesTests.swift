@@ -87,6 +87,28 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(PS4Library.games(in: dirs).map(\.titleId) == ["CUSA00001"])
 }
 
+@Test func readsVita3KTrophies() throws {
+    let data = temp()
+    let app = data.appendingPathComponent("ux0/app/PCSE00001/sce_sys")
+    try write(Data(), app.appendingPathComponent("param.sfo"))
+    try write(Data(), app.appendingPathComponent("trophy/NPWR00007_00/TROPHY.TRP"))
+    let user = data.appendingPathComponent("ux0/user/00/trophy")
+    try write(conf, user.appendingPathComponent("conf/NPWR00007_00/TROP.SFM"))
+    // Trophy 1 unlocked at Unix time 1234.
+    var save = [UInt8](repeating: 0, count: 48 + 128 * 12)
+    save.replaceSubrange(0..<4, with: [0x9A, 0x81, 0xD5, 0x12])
+    save[4] = 0b10
+    let time = save.count - 128 * 12 + 8
+    save.replaceSubrange(time..<time + 2, with: [0xD2, 0x04])
+    try write(Data(save), user.appendingPathComponent("data/NPWR00007_00/TROPUSR.DAT"))
+
+    #expect(VitaLibrary.games(data).map(\.titleId) == ["PCSE00001"])
+    #expect(VitaLibrary.titleId("-r PCSE00001") == "PCSE00001")
+    let sets = VitaLibrary.sets(data, titleId: "PCSE00001", user: nil)
+    #expect(sets.first?.trophies.first { $0.id == 1 }?.unlockedAt == 1234)
+    #expect(sets.first?.trophies.first { $0.id == 0 }?.unlockedAt == nil)
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }

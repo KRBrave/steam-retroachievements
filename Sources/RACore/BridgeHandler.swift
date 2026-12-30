@@ -130,7 +130,7 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
     struct SettingsParams: Decodable { var shortcuts: [ShortcutLine]? }
-    struct SettingsResult: Encodable { var ps3: PS3Options; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String?; var ps4: PS4Options? = nil }
+    struct SettingsResult: Encodable { var ps3: PS3Options; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String?; var ps4: PS4Options? = nil; var vita: VitaOptions? = nil }
     struct LocateEmulatorParams: Decodable { var emulator: Emulator; var path: String? }
     struct LocateEmulatorResult: Encodable {
         var path, error: String?
@@ -216,7 +216,7 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: false))
         case "translateTrophies":
             let shortcut = try d.decode(ShortcutParams.self, from: params).shortcut
-            if let trophies = ps4Panel(shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
+            if let trophies = ps4Panel(shortcut) ?? vitaPanel(shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
             if Self.isPS3(shortcut), let provider = ps3Provider(shortcut, detected: detectedRPCS3) {
                 return try encode(await TrophyTranslator.shared.translate(provider.official(provider.panel(provider.snapshot())), force: true))
             }
@@ -247,7 +247,9 @@ public final class BridgeHandler: BridgeHandling {
                                                  let path = launcher.map { $0.args.isEmpty ? $0.exe : "\($0.exe) \($0.args)" }
                                                  return EmulatorStatus(id: e.rawValue, name: e.displayName, installed: launcher != nil, chosen: chosen.contains(e), path: path)
                                              },
-                                             updateVersion: await actions.updateVersion(), ps4: ps4Options([])))
+                                             updateVersion: await actions.updateVersion(), ps4: ps4Options([]), vita: vitaOptions([])))
+        case "configureVita":
+            return try encode(try await configureVita(try d.decode(VitaSelection.self, from: params)))
         case "configurePS4":
             return try encode(try await configurePS4(try d.decode(PS4Selection.self, from: params)))
         case "configurePS3":
@@ -609,7 +611,7 @@ public final class BridgeHandler: BridgeHandling {
                            status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
-        let ps4 = ps4Rows(p.shortcuts)
+        let ps4 = ps4Rows(p.shortcuts) + vitaRows(p.shortcuts)
         return ScanResult(folders: folders, items: rows + others + ps4)
     }
 
@@ -678,7 +680,7 @@ public final class BridgeHandler: BridgeHandling {
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
         // shadPS4 trophies are local files: no RetroAchievements sign-in needed.
-        if let trophies = ps4Panel(shortcut) { return await TrophyTranslator.shared.translate(trophies) }
+        if let trophies = ps4Panel(shortcut) ?? vitaPanel(shortcut) { return await TrophyTranslator.shared.translate(trophies) }
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }

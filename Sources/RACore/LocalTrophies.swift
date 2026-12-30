@@ -138,15 +138,14 @@ public enum LocalTrophies {
     // MARK: - Panel
 
     /// The first set is the game's page; any others are its subsets, which Steam shows as separate achievement sets.
-    static func payload(_ sets: [TrophySet]) -> PanelPayload {
-        var out = page(sets[0], 0)
-        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset) }.filter { $0.state == "matched" }
+    static func payload(_ sets: [TrophySet], console: String = "PlayStation 4") -> PanelPayload {
+        var out = page(sets[0], 0, console)
+        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset, console) }.filter { $0.state == "matched" }
         return out
     }
 
     /// `s` keeps trophy ids apart between sets.
-    static func page(_ set: TrophySet, _ s: Int) -> PanelPayload {
-        let console = "PlayStation 4"
+    static func page(_ set: TrophySet, _ s: Int, _ console: String) -> PanelPayload {
         let grades = ["P": "Platinum", "G": "Gold", "S": "Silver", "B": "Bronze"]
         let points = ["P": 300, "G": 90, "S": 30, "B": 15]
         let day = PanelBuilder.dayText(.current, .current)

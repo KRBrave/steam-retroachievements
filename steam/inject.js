@@ -1132,7 +1132,7 @@
   const sel = (cls) => "." + CSS.escape((cls ?? "").split(" ")[0]);
 
   // Signing in and choosing the game happen on the desktop library page; Big Picture only says so.
-  const messageSection = (doc, p) => section(doc, isPS3(p) ? "Trophies" : current?.bpm ? "Achievements" : /PS4 game|eboot/.test(p.message ?? "") ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
+  const messageSection = (doc, p) => section(doc, isPS3(p) ? "Trophies" : current?.bpm ? "Achievements" : /PS4 game|PS Vita|eboot/.test(p.message ?? "") ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
     el(doc, "div", { class: c(K.details(), "Body") + " sra-message" },
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings(null, "account") }, "Sign In"),
@@ -2424,6 +2424,32 @@
           button("Add folder…", safe(() => chooseFolder((path) => ({ addFolder: path })))),
           ps4Error]);
       }
+      if (s.vita) {
+        const v = s.vita, vitaError = el(doc, "div", { class: "sra-error", role: "alert" });
+        const save = safe(async (change) => {
+          vitaError.textContent = "";
+          const result = await call("configureVita", change, 600000);
+          if (result.error) { vitaError.textContent = result.error; return; }
+          draw();
+        });
+        const line = (title, detail, ...buttons) => el(doc, "div", { class: "sra-line" },
+          el(doc, "div", { class: "sra-row-main" }, title, el(doc, "div", { class: "sra-muted sra-cut", title: detail }, detail)), ...buttons);
+        const button = (text, onclick) => el(doc, "button", { class: "sra-link", onclick }, text);
+        const profiles = el(doc, "select", { class: "sra-input", "aria-label": "Vita3K user", onchange: () => save({ profile: profiles.value }) },
+          el(doc, "option", { value: "" }, "Whoever played last"), v.profiles.map((id) => el(doc, "option", { value: id }, id)));
+        profiles.value = v.profile ?? "";
+        section("vita", "PS Vita", v, [head(doc, "PS Vita trophies and games"),
+          el(doc, "div", { class: "sra-muted" }, "Read locally from Vita3K."),
+          line("Vita3K program", v.program ?? "Taken from your Vita3K games in Steam. Locate it to add new games.",
+            button(v.program ? "Change…" : "Locate…", () => save({ locate: true })), v.customProgram && button("Automatic", () => save({ program: "" }))),
+          line("Vita3K data folder", v.path ?? "Not found", button("Choose folder…", safe(async () => {
+            const { path } = await call("chooseFolder", {}, 600000);
+            if (path) save({ directory: path });
+          })), v.custom && button("Automatic", () => save({ directory: "" }))),
+          el(doc, "label", { class: "sra-line" }, "Trophy user", profiles),
+          el(doc, "div", { class: "sra-muted" }, `${v.games} installed ${v.games === 1 ? "game" : "games"} found.`),
+          vitaError]);
+      }
       const appSwitch = (title, method, on, detail) => {
         const state = el(doc, "span", {}, on ? "On" : "Off");
         const input = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": title, onchange: async () => {
@@ -2746,12 +2772,12 @@
       const term = filter.value.toLowerCase().trim(), items = [...st.items, ...playedItems()];
       listed = libraryIds();
       visible = items.filter((it) => !term || `${gameName(it)} ${it.consoleName ?? ""} ${it.id} ${isPS3Game(it) ? `ps3 rpcs3 ${it.statusText} ${it.folder}` : ""}`.toLowerCase().includes(term));
-      const ps = visible.filter((it) => it.appid && /^PlayStation [34]$/.test(it.consoleName ?? "")), installed = visible.filter((it) => it.appid && !ps.includes(it)), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
+      const ps = visible.filter((it) => it.appid && /^PlayStation ([34]|Vita)$/.test(it.consoleName ?? "")), installed = visible.filter((it) => it.appid && !ps.includes(it)), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
       visible = [...fresh, ...ps, ...missing, ...installed];
       for (const it of items) it.inView = false;
       observer?.disconnect();
       const children = [];
-      for (const [title, games] of [["Games to add", fresh], ["PS3 and PS4 games", ps], [null, missing], ["Already in Steam", installed]]) {
+      for (const [title, games] of [["Games to add", fresh], ["PS3, PS4 and PS Vita games", ps], [null, missing], ["Already in Steam", installed]]) {
         if (!games.length) continue;
         children.push(el(doc, "div", { class: "sra-head sra-columns" }, title ? el(doc, "span", {}, `${title} · ${games.length}`) : playedTitle,
           !artwork.on && ["Console", title ? "Emulator" : "Achievements", "Status"].map((label) => el(doc, "span", {}, label)), !title && playedAll));
