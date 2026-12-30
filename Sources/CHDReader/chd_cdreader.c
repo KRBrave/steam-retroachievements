@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "chd.h"
+#include "utf8_file.h"
 
 /* A CD frame in a CHD is 2352 bytes of sector data plus 96 of subcode; DVD "frames" are plain 2048-byte sectors. */
 #define CD_FRAME_BYTES 2448
@@ -30,7 +31,7 @@ typedef struct {
   uint8_t* hunk;
   int64_t hunk_number;
   track_t track;
-} handle_t;
+} track_reader_t;
 
 static int parse_type(const char* type, track_t* t) {
   static const struct { const char* name; int data; int offset; } types[] = {
@@ -92,7 +93,7 @@ static void layout(track_t* tracks, int count, int gdrom) {
 }
 
 static void close_track(void* track_handle) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   if (!h) return;
   if (h->chd) chd_close(h->chd);
   free(h->hunk);
@@ -104,7 +105,7 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
   chd_file* chd = NULL;
   if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) return NULL;
 
-  handle_t* h = (handle_t*)calloc(1, sizeof(handle_t));
+  track_reader_t* h = (track_reader_t*)calloc(1, sizeof(track_reader_t));
   if (!h) { chd_close(chd); return NULL; }
   h->chd = chd;
   h->hunk_number = -1;
@@ -143,12 +144,12 @@ static void* open_track(const char* path, uint32_t wanted, const rc_hash_iterato
 }
 
 static uint32_t first_track_sector(void* track_handle) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   return h ? (uint32_t)h->track.first : 0;
 }
 
 static size_t read_sector(void* track_handle, uint32_t sector, void* buffer, size_t requested_bytes) {
-  handle_t* h = (handle_t*)track_handle;
+  track_reader_t* h = (track_reader_t*)track_handle;
   uint8_t* out = (uint8_t*)buffer;
   size_t total = 0;
   if (!h) return 0;
@@ -179,4 +180,62 @@ void chd_cdreader_install(rc_hash_iterator_t* iterator) {
   reader->read_sector = read_sector;
   reader->close_track = close_track;
   reader->first_track_sector = first_track_sector;
+}
+
+struct chd_image {
+  FILE* file;
+  chd_file* chd;
+  uint8_t* hunk;
+  int64_t hunk_number;  /* the one in `hunk`, or -1 */
+  uint64_t size;
+  uint32_t hunk_bytes;
+};
+
+chd_image_t* chd_image_open(const char* path) {
+  /* Not chd_open: on Windows it takes the path in the ANSI code page. */
+  FILE* file = utf8_fopen(path);
+  chd_file* chd = NULL;
+  if (!file) return NULL;
+  if (chd_open_file(file, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) { fclose(file); return NULL; }
+  const chd_header* header = chd_get_header(chd);
+  chd_image_t* image = NULL;
+  /* A CD's frames are 2448 bytes, so its hunks aren't whole sectors. */
+  if (header->hunkbytes != 0 && header->hunkbytes % DVD_FRAME_BYTES == 0) image = (chd_image_t*)calloc(1, sizeof(chd_image_t));
+  if (!image) { chd_close(chd); fclose(file); return NULL; }
+  image->file = file;
+  image->chd = chd;
+  image->hunk_number = -1;
+  image->size = header->logicalbytes;
+  image->hunk_bytes = header->hunkbytes;
+  image->hunk = (uint8_t*)malloc(header->hunkbytes);
+  if (!image->hunk) { chd_image_close(image); return NULL; }
+  return image;
+}
+
+size_t chd_image_read(chd_image_t* image, uint64_t offset, void* buffer, size_t count) {
+  size_t total = 0;
+  if (!image || !buffer) return 0;
+  while (total < count && offset < image->size) {
+    int64_t hunk = (int64_t)(offset / image->hunk_bytes);
+    size_t skip = (size_t)(offset % image->hunk_bytes), part = image->hunk_bytes - skip;
+    if (hunk != image->hunk_number) {
+      image->hunk_number = -1;
+      if (chd_read(image->chd, (uint32_t)hunk, image->hunk) != CHDERR_NONE) break;
+      image->hunk_number = hunk;
+    }
+    if (part > count - total) part = count - total;
+    if (part > image->size - offset) part = (size_t)(image->size - offset);
+    memcpy((uint8_t*)buffer + total, image->hunk + skip, part);
+    total += part;
+    offset += part;
+  }
+  return total;
+}
+
+void chd_image_close(chd_image_t* image) {
+  if (!image) return;
+  if (image->chd) chd_close(image->chd);
+  if (image->file) fclose(image->file);
+  free(image->hunk);
+  free(image);
 }

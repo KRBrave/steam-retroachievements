@@ -73,16 +73,18 @@ public struct SteamGridDB: Sendable {
 
     // MARK: matching
 
-    /// ROM and RA names to something SteamGridDB knows: no tags, revision or disc suffixes, "Zelda, The" as "The Zelda".
+    /// ROM and RA names to something SteamGridDB knows: no trademark signs, tags, revision or disc suffixes, "Zelda, The" as "The Zelda".
     static func clean(_ title: String) -> String {
         var s = title
         for (pattern, template) in [
+            ("\u{03A3}", " Sigma "),  // NINJA GAIDEN Σ2
+            (#"[\u2122\u00AE\u00A9](?=\w)"#, " "), (#"[\u2122\u00AE\u00A9]"#, ""),  // PS3 titles have them
             (#"\.(zip|7z|nes|sfc|smc|gba|gbc|gb|n64|z64|v64|nds|3ds|iso|cue|chd|bin|gen|md|sms|gg|pce|a26|rom)$"#, ""),
             (#"\([^)]*\)|\[[^\]]*\]|~[^~]*~"#, " "),
             (#"\s+(?:Rev\s+[0-9A-Z]{1,2}|(?:Rev|Disc|Disk)\s*[0-9]+)\s*$"#, ""),
             (#"^(.+?),\s*(The|An|A)(?= - |:|\s*$)"#, "$2 $1"),
         ] { s = s.replacingOccurrences(of: pattern, with: template, options: [.regularExpression, .caseInsensitive]) }
-        return s.split(separator: " ").joined(separator: " ")
+        return s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// Search terms in the order to try: the cleaned title, SteamGridDB's "Title: Subtitle" form, then the title without its subtitle.
@@ -90,13 +92,17 @@ public struct SteamGridDB: Sendable {
         let cleaned = clean(title)
         let cut = [cleaned.range(of: ":"), cleaned.range(of: " - ")].compactMap { $0 }.min { $0.lowerBound < $1.lowerBound }
         let base = cut.map { String(cleaned[..<$0.lowerBound]).trimmingCharacters(in: .whitespaces) } ?? ""
+        // SteamGridDB lists most games once, whatever their editions.
+        let plain = cleaned.replacingOccurrences(of: #"[\s:-]+(Game of the Year|GOTY|Greatest Hits|Complete|Ultimate|Special|Limited|Platinum|Essentials|Move|HD)( Edition)?$"#,
+                                                 with: "", options: [.regularExpression, .caseInsensitive])
         var seen = Set<String>()
-        return [cleaned, cleaned.replacingOccurrences(of: " - ", with: ": "), base].filter { !$0.isEmpty && seen.insert($0).inserted }
+        return [cleaned, cleaned.replacingOccurrences(of: " - ", with: ": "), plain, base].filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
-    private static let roman = ["ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"]
+    private static let roman = ["ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+                                "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15"]
     private static func tokens(_ s: String) -> [String] {
-        var t = s.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+        var t = s.lowercased().folding(options: [.diacriticInsensitive, .widthInsensitive], locale: nil)
             .replacingOccurrences(of: "&", with: " and ").replacingOccurrences(of: "'", with: "").replacingOccurrences(of: "\u{2019}", with: "")
             .split { !$0.isLetter && !$0.isNumber }.map(String.init)
         if t.first == "the" { t.removeFirst() }
@@ -111,14 +117,19 @@ public struct SteamGridDB: Sendable {
         let a = Set(q), b = Set(n)
         var s = 2 * Double(a.intersection(b).count) / Double(a.count + b.count)
         let na = a.filter { $0.allSatisfy(\.isNumber) }, nb = b.filter { $0.allSatisfy(\.isNumber) }
-        if !na.isEmpty, !nb.isEmpty, na != nb { s *= 0.5 }
+        // "Grand Theft Auto" isn't IV either. A first game's 1 is often left out.
+        if na != nb, !nb.isEmpty ? !na.isEmpty : !na.subtracting(["1"]).isEmpty { s *= 0.5 }
         return min(0.99, s + (verified ? 0.05 : 0))
     }
 
-    /// Best first; hits that score the same keep SteamGridDB's order.
-    static func ranked(_ term: String, _ games: [Game]) -> [(game: Game, score: Double)] {
-        games.enumerated().map { ($0.offset, $0.element, score(term, $0.element.name, verified: $0.element.verified == true)) }
-            .sorted { $0.2 != $1.2 ? $0.2 > $1.2 : $0.0 < $1.0 }.map { ($0.1, $0.2) }
+    /// The PS3's years: of two games with the same name, such as Sonic the Hedgehog, its own came out in one of these.
+    static let ps3Years = 2006...2017
+
+    /// Best first; of hits that score the same, one from `years`, then SteamGridDB's order.
+    static func ranked(_ term: String, _ games: [Game], years: ClosedRange<Int>? = nil) -> [(game: Game, score: Double)] {
+        func other(_ game: Game) -> Int { years.flatMap { years in match(game).year.map(years.contains) } == true ? 0 : 1 }
+        return games.enumerated().map { ($0.offset, $0.element, score(term, $0.element.name, verified: $0.element.verified == true)) }
+            .sorted { $0.2 != $1.2 ? $0.2 > $1.2 : (other($0.1), $0.0) < (other($1.1), $1.0) }.map { ($0.1, $0.2) }
     }
 
     private func hits(_ term: String) async throws -> [Game] {
@@ -138,16 +149,16 @@ public struct SteamGridDB: Sendable {
         Match(id: g.id, name: g.name, year: g.release_date.map { Calendar(identifier: .gregorian).dateComponents(in: .gmt, from: Date(timeIntervalSince1970: $0)).year! }, verified: g.verified == true)
     }
 
-    private func bestGame(title: String) async throws -> Match? {
+    private func bestGame(title: String, years: ClosedRange<Int>? = nil) async throws -> Match? {
         for term in Self.searchTerms(title) {
-            if let best = Self.ranked(term, try await hits(term)).first, best.score >= Self.minScore { return Self.match(best.game) }
+            if let best = Self.ranked(term, try await hits(term), years: years).first, best.score >= Self.minScore { return Self.match(best.game) }
         }
         return nil
     }
 
     /// The game for a title (or the one picked by hand) and its first image of each kind, fetched together, without downloading any.
-    func match(title: String, gameId: Int? = nil) async throws -> ArtworkMatch {
-        let game = gameId == nil ? try await bestGame(title: title) : nil
+    func match(title: String, gameId: Int? = nil, years: ClosedRange<Int>? = nil) async throws -> ArtworkMatch {
+        let game = gameId == nil ? try await bestGame(title: title, years: years) : nil
         guard let id = gameId ?? game?.id else { return ArtworkMatch(game: nil, images: [:]) }
         let images = try await withThrowingTaskGroup(of: (String, Option?).self) { group in
             for kind in Self.kinds { group.addTask { (kind.name, try await options(gameId: id, kind: kind.name).first) } }
@@ -160,8 +171,8 @@ public struct SteamGridDB: Sendable {
 
     /// Empty when SteamGridDB has no convincing match; any kind it lacks is left out.
     /// Throws what should stop further requests: no key, a rate limit, a rejected key, no network.
-    func art(title: String, kinds: Set<String>? = nil) async throws -> (images: [ArtworkImage], icon: Data?) {
-        guard let id = try await bestGame(title: title)?.id else { return ([], nil) }
+    func art(title: String, kinds: Set<String>? = nil, years: ClosedRange<Int>? = nil) async throws -> (images: [ArtworkImage], icon: Data?) {
+        guard let id = try await bestGame(title: title, years: years)?.id else { return ([], nil) }
         return try await art(gameId: id, kinds: kinds)
     }
 

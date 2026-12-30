@@ -20,19 +20,16 @@ enum LoginItem {
     static var isEnabled: Bool { runProcess(reg, ["query", key, "/v", name]).status == 0 }
 
     static func set(_ on: Bool) throws {
-        let args = on ? ["add", key, "/v", name, "/t", "REG_SZ", "/d", "\"\(AppPaths.executable)\"", "/f"] : ["delete", key, "/v", name, "/f"]
+        let args = on ? ["add", key, "/v", name, "/t", "REG_SZ", "/d", windowsRunCommand(AppPaths.executable), "/f"] : ["delete", key, "/v", name, "/f"]
         if runProcess(reg, args).status != 0, isEnabled != on { throw CocoaError(.fileWriteUnknown) }
     }
 
-    /// Whether the Run value starts this copy of the program, rather than one in another folder (an older version's).
+    /// Whether the Run value starts this copy of the program, rather than one in another folder (an older version's),
+    /// or nothing: up to 0.1.18 it was written with forward slashes, so those have to count as different.
     static var startsThisCopy: Bool {
         let out = runProcess(reg, ["query", key, "/v", name]).output
         let value = out.components(separatedBy: "REG_SZ").dropFirst().first ?? ""
-        // Paths take either slash and any case on Windows.
-        func normal(_ s: String) -> String {
-            s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(["\""])).replacingOccurrences(of: "\\", with: "/").lowercased()
-        }
-        return normal(value) == normal(AppPaths.executable)
+        return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == windowsRunCommand(AppPaths.executable).lowercased()
     }
 }
 #else
@@ -74,19 +71,31 @@ enum LoginItem {
 enum RunningCopy {
     static var pidFile: URL { AppPaths.data.appendingPathComponent("steam-retroachievements.pid") }
 
+    /// The other copy that's running, if any.
+    private static var pid: Int32? {
+        guard let pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+              pid != getpid(),
+              // A pid can be reused: signal it only while it's still this program (comm is cut to 15 characters).
+              (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?.hasPrefix("steam-retroach") == true else { return nil }
+        return pid
+    }
+
+    /// Before uninstalling: waits until it's gone, or it would write its files back.
+    static func stop() {
+        guard let pid else { return }
+        kill(pid, SIGTERM)
+        for _ in 0..<50 where kill(pid, 0) == 0 { usleep(100_000) }
+        if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+    }
+
     static func takeOver() {
-        if let pid = (try? String(contentsOf: pidFile, encoding: .utf8)).flatMap({ Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
-           pid != getpid(),
-           // A pid can be reused: signal it only while it's still this program (comm is cut to 15 characters).
-           (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?.hasPrefix("steam-retroach") == true {
-            kill(pid, SIGTERM)
-        }
+        if let pid { kill(pid, SIGTERM) }
         try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
         try? "\(getpid())".write(to: pidFile, atomically: true, encoding: .utf8)
     }
 }
 
-/// An app-menu entry with the icon, pointing at wherever this copy of the program is (it's rewritten on every launch).
+/// An app-menu entry with the icon and, on right-click, Uninstall…, pointing at wherever this copy of the program is (it's rewritten on every launch).
 enum DesktopEntry {
     static var file: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/applications/steam-retroachievements.desktop") }
 
@@ -102,6 +111,11 @@ enum DesktopEntry {
         Icon=\(icon)
         Terminal=false
         Categories=Game;
+        Actions=uninstall;
+
+        [Desktop Action uninstall]
+        Name=Uninstall…
+        Exec="\(AppPaths.executable)" --uninstall
 
         """.write(to: file, atomically: true, encoding: .utf8)
     }

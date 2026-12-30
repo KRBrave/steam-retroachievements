@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 public enum ScanStatus: Equatable, Sendable { case ready, alreadyInSteam, noEmulator(String), chooseConsole }
 
@@ -54,8 +57,13 @@ public struct Installed: Sendable {
     public static func detect() -> Installed {
         let home = FileManager.default.homeDirectoryForCurrentUser
         #if os(macOS)
-        let found = EmulatorFinder.detectMacOS(searchDirectories: [URL(fileURLWithPath: "/Applications"),
+        var found = EmulatorFinder.detectMacOS(searchDirectories: [URL(fileURLWithPath: "/Applications"),
                                                                    home.appendingPathComponent("Applications")])
+        // RPCS3 comes as a plain download that runs from anywhere, under any name: macOS knows where it is.
+        if found[.rpcs3] == nil {
+            let copies = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: "net.rpcs3.rpcs3").filter { !$0.path.contains("/.Trash/") }
+            if let exe = copies.lazy.compactMap(EmulatorFinder.bundleExecutable(at:)).first { found[.rpcs3] = Launcher(exe: exe) }
+        }
         let cores = home.appendingPathComponent("Library/Application Support/RetroArch/cores")
         let configFolder = home.appendingPathComponent("Library/Application Support/RetroArch/config")
         let extraCores = [URL]()
@@ -68,7 +76,9 @@ public struct Installed: Sendable {
         let cores = configFolder.appendingPathComponent("cores")
         let extraCores = [URL]()
         #else
-        let found = EmulatorFinder.detectLinux(home: home, env: env)
+        // The app starts as a user service, whose PATH can be shorter than a terminal's.
+        let found = EmulatorFinder.detectLinux(home: home, env: env, systemDirectories: ["/usr/local/bin", "/usr/bin", "/run/current-system/sw/bin",
+                                                                                         "/etc/profiles/per-user/\(home.lastPathComponent)/bin"])
         let flatpak = found[.retroarch]?.exe == "/usr/bin/flatpak"
         let configFolder = home.appendingPathComponent(flatpak ? ".var/app/org.libretro.RetroArch/config/retroarch" : ".config/retroarch")
         let cores = configFolder.appendingPathComponent("cores")
@@ -113,7 +123,8 @@ public struct Installed: Sendable {
                      env["APPDATA"].map { $0 + "\(sep)EmuDeck\(sep)Emulators" },
                      env["APPDATA"].map { $0 + "\(sep)emudeck\(sep)Emulators" }].compactMap { $0 }
         dirs += roots.flatMap { root in names.map { root + sep + $0 } }
-        if let profile = env["USERPROFILE"] { dirs += names.map { profile + "\(sep)scoop\(sep)apps\(sep)" + $0.lowercased() + "\(sep)current" } }
+        let scoops = [env["SCOOP"], env["USERPROFILE"].map { $0 + "\(sep)scoop" }, env["SCOOP_GLOBAL"], env["ProgramData"].map { $0 + "\(sep)scoop" }].compactMap { $0 }
+        dirs += scoops.flatMap { root in names.map { root + "\(sep)apps\(sep)" + $0.lowercased() + "\(sep)current" } }
         return dirs
     }
 
@@ -132,6 +143,7 @@ public struct ShortcutSpec: Encodable, Equatable, Sendable {
 /// Every emulator that can run a console, default first (spec "Adding games").
 public enum EmulatorPreference {
     public static func order(for consoleId: Int) -> [Emulator] {
+        if consoleId == Consoles.ps3.id { return [.rpcs3] }
         let standalone = Emulator.allCases.filter { $0.consoles.contains(consoleId) }
         // shortcut: Flycast is offered for all arcade games but only runs Naomi and Atomiswave; tell them apart by folder if that bites
         return [4, 5, 6, 27].contains(consoleId) ? [.retroarch] + standalone : standalone + [.retroarch]
@@ -141,7 +153,8 @@ public enum EmulatorPreference {
 public struct Scanner: Sendable {
     static let skipped: Set<String> = ["txt", "nfo", "jpg", "jpeg", "png", "pdf", "sav", "srm", "state", "cfg", "xml", "dat",
                                        "gif", "webp", "bmp", "mp4", "json", "html", "htm", "url", "lnk", "ini", "db", "log",
-                                       "auto", "rtc", "sub", "ips", "bps", "ups", "xdelta"]  // auto: RetroArch's game.state.auto
+                                       "auto", "rtc", "sub", "ips", "bps", "ups", "xdelta",  // auto: RetroArch's game.state.auto
+                                       "sfb", "pup", "pkg", "rap", "edat", "dkey", "key"]  // what lies around PS3 games: keys, licences, updates
     let installed: Installed
     let hasher: Fingerprinting
     /// Identifying unsorted files by content stops here, so one scan can't run on for ever.
@@ -156,12 +169,19 @@ public struct Scanner: Sendable {
         let folder = folder.resolvingSymlinksInPath()
         let existingRomPaths = Set(existingRomPaths.map(resolve))
         let consoleOverrides = Dictionary(consoleOverrides.map { (resolve($0.key), $0.value) }) { a, _ in a }
-        return roms(in: folder).map { url in
+        // PS3 disc images are listed with RPCS3's games.
+        return roms(in: folder).filter { url in
+            // Opening a big .chd takes a moment: not the ones in another console's folder.
+            if url.pathExtension.lowercased() == "chd", let known = folderConsole(for: url, root: folder), known != Consoles.ps3.id { return true }
+            return !PS3File.exists(url.appendingPathComponent("PS3_GAME/PARAM.SFO"))
+        }.compactMap { url in
             let url = url.resolvingSymlinksInPath()
             let path = url.path, title = Titles.display(Titles.clean(url.lastPathComponent))  // "Zelda, The" as "The Zelda"
             guard let consoleId = console(for: url, root: folder, overrides: consoleOverrides) else {
                 return ScanItem(romPath: path, title: title, consoleId: nil, emulator: nil, coreFile: nil, status: .chooseConsole)
             }
+            // An image that can't be read may be encrypted, and RPCS3 may have its key. It can't start anything else, such as a .zip.
+            if consoleId == Consoles.ps3.id, !["iso", "chd"].contains(url.pathExtension.lowercased()) { return nil }
             let pick = pickEmulator(consoleId: consoleId, override: emulatorOverrides[consoleId])
             guard let emulator = pick.emulator else {
                 return ScanItem(romPath: path, title: title, consoleId: consoleId, emulator: nil, coreFile: nil, status: .noEmulator(pick.hint ?? ""))
@@ -214,7 +234,8 @@ public struct Scanner: Sendable {
         return path.replacingOccurrences(of: "/", with: "\\")
     }
 
-    /// Steam on macOS launches games as x86_64, which can't load arm64 cores, so there the emulator runs through `arch -arm64`.
+    /// Steam on macOS launches games as x86_64, which can't load arm64 cores, so there the emulator runs through `arch -arm64`
+    /// (`-x86_64` after it: for an emulator that only comes for Intel).
     public static func shortcut(for item: ScanItem, installed: Installed, wrapInArch: Bool = Scanner.wrapsInArch) -> ShortcutSpec {
         let emulator = item.emulator ?? .retroarch
         let launcher = installed.emulators[emulator] ?? Launcher(exe: "")
@@ -236,9 +257,10 @@ public struct Scanner: Sendable {
                                 startDir: "\"\(dir)\"", bundle: exe)
         }
         let bundle = exe.range(of: ".app/").map { String(exe[..<$0.lowerBound]) + ".app" } ?? exe
-        // arch is SIP-protected and strips DYLD_INSERT_LIBRARIES, which carries Steam's overlay; `env` puts it back for the emulator.
+        // arch is SIP-protected and strips DYLD_INSERT_LIBRARIES, which carries Steam's overlay; `-e` puts it back for the emulator.
+        // Not with /usr/bin/env: where SIP is off, it gets Steam's own library, which it can't load, and the game never starts.
         let overlay = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/gameoverlayrenderer.dylib").path
-        return ShortcutSpec(name: item.title, exe: "\"/usr/bin/arch\"", launchOptions: "-arm64 /usr/bin/env DYLD_INSERT_LIBRARIES=\"\(overlay)\" \"\(exe)\" " + args, startDir: "\"\(dir)\"", bundle: bundle)
+        return ShortcutSpec(name: item.title, exe: "\"/usr/bin/arch\"", launchOptions: "-arm64 -x86_64 -e DYLD_INSERT_LIBRARIES=\"\(overlay)\" \"\(exe)\" " + args, startDir: "\"\(dir)\"", bundle: bundle)
     }
 
     /// `~/ROMs`, or EmuDeck's ROM folder when only that exists (it uses the same per-console folder names): its `romsPath`
@@ -270,6 +292,7 @@ public struct Scanner: Sendable {
     private func folderConsole(for url: URL, root: URL) -> Int? {
         var dir = url.deletingLastPathComponent()
         while dir.path.count >= root.path.count {
+            if Consoles.ps3.folders.contains(dir.lastPathComponent.lowercased()) { return Consoles.ps3.id }
             if let c = Consoles.forFolder(dir.lastPathComponent) { return c.id }
             if dir.path == root.path { break }
             dir = dir.deletingLastPathComponent()
@@ -298,11 +321,10 @@ public struct Scanner: Sendable {
             let key = dir.resolvingSymlinksInPath().standardizedFileURL.path
             guard visited.insert(key).inserted,
                   let names = try? manager.contentsOfDirectory(atPath: dir.path) else { continue }
-            // PS3 and PS4 game dumps hold thousands of large files and no RetroAchievements ROMs: don't walk or hash them.
-            let lower = Set(names.map { $0.lowercased() })
-            if !lower.isDisjoint(with: ["ps3_game", "ps3_disc.sfb", "sce_sys", "dev_hdd0", "rpcs3.exe", "shadps4.exe"])
-                || lower.isSuperset(of: ["usrdir", "param.sfo"]) { continue }
-            for name in names where !name.hasPrefix(".") {
+            // Disc and digital game trees contain many .bin files, none standalone ROMs. A disc's folder has more next to PS3_GAME.
+            if names.contains("sce_sys") || names.contains("shadPS4.exe") { continue }  // PS4 dumps hold no RetroAchievements ROMs
+            if names.contains("PARAM.SFO") && names.contains("USRDIR") || names.contains("PS3_GAME") || names.contains("PS3_DISC.SFB") { continue }
+            for name in names where !name.hasPrefix(".") && name != "dev_hdd0" {
                 let child = dir.appendingPathComponent(name)
                 var isDirectory: ObjCBool = false
                 guard manager.fileExists(atPath: child.path, isDirectory: &isDirectory) else { continue }

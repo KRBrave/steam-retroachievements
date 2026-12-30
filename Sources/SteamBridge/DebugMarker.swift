@@ -136,6 +136,11 @@ public func runProcessData(_ exe: String, _ args: [String], directory: URL? = ni
 }
 #endif
 
+/// The Run value that starts a program at login. Foundation gives paths with forward slashes, and Windows skips such a value without a word.
+public func windowsRunCommand(_ executable: String) -> String {
+    "\"\(executable.replacingOccurrences(of: "/", with: "\\"))\""
+}
+
 /// One command line from arguments, quoted so a Windows program splits it back the same way (CommandLineToArgvW's rules).
 func windowsCommandLine(_ args: [String]) -> String {
     args.map { arg in

@@ -76,7 +76,10 @@ func installed(cores: [String]) -> Installed {
     let s = Scanner.shortcut(for: item, installed: inst, wrapInArch: true)
     // Steam on macOS launches games as x86_64; arch -arm64 keeps emulators native so arm64 cores load.
     #expect(s.exe == "\"/usr/bin/arch\"")
-    #expect(s.launchOptions.hasPrefix("-arm64 /usr/bin/env DYLD_INSERT_LIBRARIES=\""))
+    #expect(s.launchOptions.hasPrefix("-arm64 -x86_64 -e DYLD_INSERT_LIBRARIES=\""))
+    // What earlier versions wrote is still recognized.
+    let old = s.launchOptions.replacingOccurrences(of: "-arm64 -x86_64 -e", with: "-arm64 /usr/bin/env")
+    #expect(EmulatorLaunch.parse(exe: s.exe, launchOptions: old) == EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions))
     #if os(Windows)
     let expectedCore = Scanner.windowsCommandLinePath(item.coreFile!)
     #else

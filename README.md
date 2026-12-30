@@ -66,6 +66,7 @@ You play your retro games through Steam, but their achievements live on a websit
 - **Names and artwork, your way**: change a game's name, sort name, cover, wide cover, hero, logo and icon, one by one, with images from SteamGridDB or your own files, before or after you add it. Turn on **Download artwork for games** in Settings and every game you add gets matching artwork by itself. It's off to start with, and images you've set yourself are never replaced.
 - **Knows your exact ROM**: it fingerprints ROMs with RetroAchievements' own code and warns you when a version won't unlock achievements.
 - Works with **RetroArch**, **DuckStation** (PS1), **PCSX2** (PS2), **PPSSPP** (PSP), **Dolphin** (GameCube/Wii), **Flycast** (Dreamcast) and **SkyEmu** (Game Boy family).
+- **PS3 trophies from RPCS3**: your RPCS3 games show the trophies you've earned in the same places, read from RPCS3's own files on this computer. No RetroAchievements account needed. See [PlayStation 3 trophies](#-playstation-3-trophies-rpcs3).
 - **Stays out of the way**: a menu bar app on macOS, a tray icon on Windows, a background program on Linux. Signing in and adding games happen inside Steam.
 - **Updates** with one click: when a new version is out, click **Update Now** (macOS menu bar, Windows tray, or the **RetroAchievements** dialog in Steam). The download is checked against GitHub's fingerprint before anything is replaced, and your sign-in and data stay as they are. If it can't install where the app is, the release page opens instead.
 
@@ -133,11 +134,56 @@ A shortcut with no ROM in its launch options just opens the emulator's menu, so 
 
 ---
 
+## 🏆 PlayStation 3 Trophies (RPCS3)
+
+RetroAchievements doesn't cover the PS3, but RPCS3 keeps the trophies you earn. The app reads them and shows them in Steam: on the game page, in the activity feed, on Steam's achievements page, in the overlay and in Big Picture. This works without signing in to RetroAchievements, so with RPCS3 games in your library you can close the sign-in dialog.
+
+![A PS3 game's page in Steam with a Platinum, its trophies in the activity feed, and links to RPCS3's compatibility, forum and wiki pages (example progress)](docs/screenshots/ps3-trophies.png)
+
+**Setting up**
+
+1. Start each game once in RPCS3. That installs its trophy set; until then the app shows the list from the game's own files, with nothing earned.
+2. Open the **RetroAchievements** dialog. RPCS3 is found in the usual places, and in any folder on macOS, in your Downloads or on your Desktop. If it still says **Not found** under **Emulators**, click **Locate…** and pick the program.
+3. Under **PlayStation 3 trophies**, check the data folder: the one with `dev_hdd0` or `config` in it. It's found by itself for a standard RPCS3 and for one with a `portable` folder next to it. **Choose folder…** picks another and **Automatic** goes back. This only tells the app where to read: RPCS3 itself has to be set up to use that folder too.
+4. **Trophy profile** is whose trophies you see. **Follow RPCS3** uses the user that's active in RPCS3; pick one to always show that user's.
+5. **Use the PS3's own trophy icons** shows the console's bronze, silver, gold and platinum trophies instead of the app's drawn ones. They're read from the PS3 firmware installed in RPCS3; the app doesn't come with them. Without firmware the switch is greyed out and the drawn ones stay.
+
+**Adding games**
+
+- **Add Games** lists RPCS3's games next to your ROMs: the ones RPCS3 has registered, those installed in `dev_hdd0`, and game folders and disc images (`.iso`, `.chd`) inside the folders you scan. Each is there once, however many places it's in. Without artwork downloads, games get covers made from their own pictures. With them, SteamGridDB is searched by the name in RPCS3's compatibility list, so games with a Japanese or unusual title are found too.
+- **Steam ROM Manager**, RPCS3's own **Create Steam Shortcut** and hand-made shortcuts work too, by the game's folder, its `EBOOT.BIN`, its `.iso` or `.chd`, or RPCS3's game ID. Target is the RPCS3 program and Launch Options are:
+
+  ```
+  --no-gui "<full path to the game>\USRDIR\EBOOT.BIN"
+  ```
+
+**What else its page shows**
+
+- **Activity**: the trophies you earn by day, and how well RPCS3 runs the game, such as **Playable**.
+- **Community in Big Picture**: the game's trophies and artwork, its RPCS3 status, your four newest RPCS3 screenshots of it, and its RPCS3 forum topic and wiki page.
+- **Compatibility**, **Forum** and **Wiki** links, where other games have their RetroAchievements links. What the app can't find isn't shown.
+
+**Good to know**
+
+- **Read-only:** the app never changes RPCS3's files, your saves or your trophies.
+- **Which trophies are a game's:** the set named in the game's own `TROPDIR` folder, never a guess from its title. There's no **Wrong game?** for PS3 games because there's nothing to match.
+- **Progress is all trophies**, DLC groups included. The Platinum only needs the base game, so its trophy can show next to less than 100%.
+- **Trophies instead of words:** each trophy's grade is its bronze, silver, gold or platinum icon, on the game page, Steam's achievements page and the pop-ups. Where Steam shows its own badge or trophy for a complete game, a PS3 game shows the Platinum.
+- **Hidden trophies** keep their name, description and picture hidden until you earn them.
+- **Pop-ups** come from trophies earned while the game runs from Steam. On macOS that's a game added here: RPCS3's own Steam shortcut there only opens RPCS3, so Steam doesn't know the game is running. Ones that arrive in RPCS3 some other way, such as a sync or a restored save, show up without a pop-up.
+- A trophy without a saved date counts, but has no day in the activity feed.
+- There are no points, rarity, leaderboards or players' comments for PS3 games: RPCS3 doesn't have them. Steam's own achievements page still says "achievements" for trophies.
+- **Encrypted disc images** show their trophies once you've started the game in RPCS3, which needs the disc's key. Decrypted ones show them right away.
+
+---
+
 ## 🩺 When Something Looks Wrong
 
 - **"Couldn't check this ROM version":** the app couldn't fingerprint this file, so it matched the game by name. This happens with a Wii `.rvz`, a `.rvz` packed with bzip2, a `.chd` it can't read, and a `.zip` or `.7z` that is damaged, password-protected or over 512 MiB unpacked. Your emulator can still unlock achievements.
 - **"RetroAchievements doesn't recognize this ROM version":** this exact ROM isn't one RetroAchievements supports, so the emulator won't unlock achievements for it.
 - **Subsets:** when a game has RetroAchievements subsets (Bonus, Time Attack…), the achievements panel shows an icon for each under "Subsets", and Steam's achievements page lists each as its own set. A subset you haven't started shows there as a bare heading and stays out of your totals; its icon opens it on RetroAchievements. Once you unlock something in it, it lists its achievements and counts like the game's own set.
+- **"Trophy data is incomplete or busy" or "Trophy information unavailable" (PS3):** the app couldn't read this game's trophy files. Start the game in RPCS3 once and quit it, then click **Try Again**.
+- **"Couldn't locate the PS3 game":** the shortcut points to a folder that isn't there, or the RPCS3 data folder in Settings is the wrong one.
 - **Wrong game:** in the desktop library, click the (i) button next to the heart, then **Wrong game?**, and pick the right one. The app remembers your choice.
 - **Buttons or panel missing:** look at the status in the menu bar (macOS) or tray (Windows).
   - **Connected to Steam**, but no buttons in the library: open **Add Games** or **Settings** from that same menu. After a Steam update, some parts can be missing until the app is updated.
@@ -150,14 +196,14 @@ A shortcut with no ROM in its launch options just opens the emulator's menu, so 
 
 ## 🧹 Uninstalling
 
-In Steam, open the **RetroAchievements** dialog, click **Uninstall…**, and confirm. This removes:
+In Steam, open the **RetroAchievements** dialog, click **Uninstall…**, and confirm. You can also choose **Uninstall…** from the menu bar (macOS), the tray (Windows) or a right-click on the app's entry in the app menu (Linux), or run `steam-retroachievements --uninstall` in a terminal (Linux). These work without Steam. This removes:
 - the developer switch
 - your saved sign-in
 - cached data and the log
 - open at login
 - the app-menu entry (Linux)
 
-On macOS it then moves the app to the Trash; on Linux and Windows, delete the program's folder yourself. Restart Steam afterwards. Games the app added stay in your library.
+On macOS it then moves the app to the Trash; on Linux and Windows, delete the program's folder yourself. Uninstall before you delete the folder: deleting it alone leaves the rest behind. Restart Steam afterwards. Games the app added stay in your library.
 
 ---
 
@@ -168,9 +214,10 @@ On macOS it then moves the app to the Trash; on Linux and Windows, delete the pr
 - The app adds one small script to Steam's interface. The script draws the panel, and the app does everything else:
   - fingerprints your ROMs with RetroAchievements' own code (rcheevos)
   - talks to the RetroAchievements API
+  - reads RPCS3's trophy files, which stay on this computer
   - keeps your Web API key: in the macOS Keychain, on Linux in a file only your user account can read, or on Windows encrypted with your Windows account (DPAPI), so other users and other PCs can't read it. You type the key into a dialog inside Steam, so Steam's interface sees it once while you sign in.
 - The app itself opens no network ports (the one above is Steam's) and never changes anything in your Steam account. It only adds library shortcuts when you ask it to.
-- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.
+- It goes online only to talk to RetroAchievements, to check GitHub for a newer release, to look up a PS3 game's forum and wiki pages on rpcs3.net (when you open its page; it sends only the game's serial, such as `BLUS31175`, and keeps the answer for a week), and, if you turn on artwork downloads or edit a game's artwork, to fetch images from SteamGridDB (it sends the games' titles). No tracking, no analytics.
 
 ---
 

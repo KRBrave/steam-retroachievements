@@ -36,7 +36,7 @@ public actor Matcher {
     struct RomState { var hash: String?; var base: Verification; var consoles: [Int]; var size: Int64; var modified: Double }
 
     public func resolve(_ s: ShortcutInfo) async throws -> Resolution {
-        guard let launch = EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions) else { return .notEmulator }
+        guard let launch = EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions), launch.emulator != .rpcs3 else { return .notEmulator }
         guard let rom = launch.romPath else { return .noRom }
         let state = romState(rom, launch)
 
@@ -80,6 +80,7 @@ public actor Matcher {
 
     /// The base game a shortcut stands for in the library: its match, or the remembered one when RA can't be asked.
     func installedGame(_ s: ShortcutInfo) async -> Int? {
+        guard EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions)?.emulator != .rpcs3 else { return nil }
         if case let .matched(gameId, consoleId, _) = try? await resolve(s) {
             return (try? await baseId(gameId, consoleId: consoleId)) ?? gameId
         }
@@ -87,7 +88,7 @@ public actor Matcher {
     }
 
     public func choose(_ s: ShortcutInfo, gameId: Int, consoleId: Int) async throws -> Resolution {
-        guard let launch = EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions) else { return .notEmulator }
+        guard let launch = EmulatorLaunch.parse(exe: s.exe, launchOptions: s.launchOptions), launch.emulator != .rpcs3 else { return .notEmulator }
         guard let rom = launch.romPath else { return .noRom }
         let state = romState(rom, launch)
         try save(rom, gameId, consoleId, manual: true, state)

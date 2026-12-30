@@ -1,9 +1,7 @@
 import Foundation
 
-/// RPCS3 and shadPS4 trophies, read from the emulators' own files. Read-only, no network.
+/// shadPS4 (PS4) trophies; PS3 is handled by RPCS3Trophies., read from the emulators' own files. Read-only, no network.
 public enum LocalTrophies {
-    enum Emu { case rpcs3, shadps4 }
-
     struct Trophy {
         var id: Int
         var name, detail, grade: String
@@ -15,169 +13,38 @@ public enum LocalTrophies {
 
     struct TrophySet { var npId, title: String; var trophies: [Trophy] }
 
-    /// nil when the shortcut doesn't start RPCS3 or shadPS4, so RetroAchievements handles it as before.
+    /// nil when the shortcut doesn't start shadPS4, so RetroAchievements handles it as before.
     public static func panel(for shortcut: ShortcutInfo, appData: String? = ProcessInfo.processInfo.environment["APPDATA"]) -> PanelPayload? {
         let exe = unquote(shortcut.exe)
         let file = exe.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map { $0.lowercased() } ?? ""
-        let emu: Emu
-        if file.contains("rpcs3") { emu = .rpcs3 } else if file.contains("shadps") { emu = .shadps4 } else { return nil }
+        guard file.contains("shadps") else { return nil }
         let folder = URL(fileURLWithPath: exe).deletingLastPathComponent()
         let args = tokens(shortcut.launchOptions)
-        var sets = emu == .rpcs3 ? rpcs3Sets(folder, args) : shadSets(folder, args, appData)
-        if emu == .shadps4, sets.isEmpty { sets = oldShadSets(folder, args, appData) }
-        if sets.isEmpty, hasNoTrophies(emu, folder, args) {
+        var sets = shadSets(folder, args, appData)
+        if sets.isEmpty { sets = oldShadSets(folder, args, appData) }
+        if sets.isEmpty, hasNoTrophies(args) {
             var out = PanelPayload(state: "noSet")
-            out.message = "This \(emu == .rpcs3 ? "PS3" : "PS4") game has no achievements."
+            out.message = "This PS4 game has no achievements."
             return out
         }
         guard !sets.isEmpty else {
             var out = PanelPayload(state: "error")
-            out.message = "No trophy files found. Launch the game once, and make sure the shortcut's Launch Options contain the path to its EBOOT.BIN."
+            out.message = "No trophy files found. Launch the game once, and make sure the shortcut's Launch Options contain the path to its eboot.bin."
             return out
         }
-        return payload(sets, emu)
+        return payload(sets)
     }
 
-    /// True only when the game itself is found and carries no trophy set. A wrong path or an unplayed game is not that.
-    static func hasNoTrophies(_ emu: Emu, _ root: URL, _ args: [String]) -> Bool {
-        for arg in args {
-            var dir: URL
-            if emu == .rpcs3, arg.hasPrefix("%RPCS3_GAMEID%:") {
-                dir = root.appendingPathComponent("dev_hdd0/game/" + String(arg.dropFirst("%RPCS3_GAMEID%:".count)))
-            } else if exists(URL(fileURLWithPath: arg)) {
-                dir = URL(fileURLWithPath: arg)
-            } else { continue }
-            for _ in 0..<4 {
-                if emu == .rpcs3 {
-                    for game in [dir, dir.appendingPathComponent("PS3_GAME")] where exists(game.appendingPathComponent("PARAM.SFO")) {
-                        return !list(game.appendingPathComponent("TROPDIR")).contains { $0.hasPrefix("NPWR") }
-                    }
-                } else if exists(dir.appendingPathComponent("sce_sys/param.sfo")) {
-                    return !exists(dir.appendingPathComponent("sce_sys/npbind.dat"))
-                }
+    /// True only when the game itself is found and carries no trophy set.
+    static func hasNoTrophies(_ args: [String]) -> Bool {
+        for arg in args where exists(URL(fileURLWithPath: arg)) {
+            var dir = URL(fileURLWithPath: arg)
+            for _ in 0..<3 {
+                if exists(dir.appendingPathComponent("sce_sys/param.sfo")) { return !exists(dir.appendingPathComponent("sce_sys/npbind.dat")) }
                 dir = dir.deletingLastPathComponent()
             }
         }
         return false
-    }
-
-    // MARK: - RPCS3
-
-    static func rpcs3Sets(_ root: URL, _ args: [String]) -> [TrophySet] {
-        var game: URL?
-        for arg in args {
-            if arg.hasPrefix("%RPCS3_GAMEID%:") {
-                game = root.appendingPathComponent("dev_hdd0/game/" + String(arg.dropFirst("%RPCS3_GAMEID%:".count)))
-            } else if exists(URL(fileURLWithPath: arg)) {
-                game = URL(fileURLWithPath: arg)
-            }
-        }
-        guard var dir = game else { return [] }
-        var npIds: [String] = []
-        var tropDir: URL?
-        // Up from EBOOT.BIN to the folder that has TROPDIR (disc: PS3_GAME, installed: the serial's folder).
-        for _ in 0..<4 where npIds.isEmpty {
-            for sub in ["TROPDIR", "PS3_GAME/TROPDIR"] where npIds.isEmpty {
-                npIds = list(dir.appendingPathComponent(sub)).filter { $0.hasPrefix("NPWR") }.sorted()
-                if !npIds.isEmpty { tropDir = dir.appendingPathComponent(sub) }
-            }
-            dir = dir.deletingLastPathComponent()
-        }
-        guard let tropDir else { return [] }
-        let packed = trophyFiles(root, tropDir)
-        let home = root.appendingPathComponent("dev_hdd0/home")
-        return packed.keys.sorted().compactMap { npId in
-            let trp = packed[npId].flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
-            let entry = { (name: String) -> String? in trp.flatMap { trpEntry(name, $0) } }
-            // The profile that played it last.
-            let folders = list(home).map { home.appendingPathComponent("\($0)/trophy/\(npId)") }
-                .filter { exists($0.appendingPathComponent("TROPCONF.SFM")) }
-            let folder = folders.max(by: { modified($0.appendingPathComponent("TROPUSR.DAT")) < modified($1.appendingPathComponent("TROPUSR.DAT")) })
-            // A game with several sets has RPCS3 unpack each only once that part is played: list the others from the game's own file.
-            let installed = folder.flatMap { try? String(contentsOf: $0.appendingPathComponent("TROPCONF.SFM"), encoding: .utf8) }
-            guard let xml = installed ?? entry("TROPCONF.SFM") ?? entry("TROP.SFM") else { return nil }
-            let unlocks = tropusr(folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent("TROPUSR.DAT")) } ?? Data())
-            let english = entry("TROP_01.SFM") ?? entry("TROP_18.SFM") ?? ""
-            var texts: [Int: String] = [:]
-            for (a, body) in elements("trophy", in: english) { if let id = a["id"].flatMap({ Int($0) }) { texts[id] = body } }
-            let trophies = elements("trophy", in: xml).compactMap { a, body -> Trophy? in
-                guard let id = a["id"].flatMap({ Int($0) }) else { return nil }
-                let text = texts[id] ?? body, picture = String(format: "TROP%03d.PNG", id)
-                return Trophy(id: id, name: child("name", text), detail: child("detail", text), grade: a["ttype"] ?? "",
-                              hidden: a["hidden"] == "yes", unlockedAt: unlocks[id],
-                              icon: (folder ?? tropDir).appendingPathComponent(picture),
-                              iconData: folder == nil ? trp.flatMap { trpData(picture, $0) } : nil)
-            }
-            return TrophySet(npId: npId, title: child("title-name", xml), trophies: trophies)
-        }
-    }
-
-    /// Every trophy set belonging to the game: its own TROPDIR, others on the same disc, and an installed update's.
-    static func trophyFiles(_ root: URL, _ tropDir: URL) -> [String: URL] {
-        let game = tropDir.deletingLastPathComponent()
-        var dirs = [tropDir]
-        func look(_ dir: URL, _ depth: Int) {
-            for name in list(dir) {
-                let child = dir.appendingPathComponent(name)
-                if name.uppercased() == "TROPDIR" { dirs.append(child) } else if depth > 1 { look(child, depth - 1) }
-            }
-        }
-        // Only a disc's own folder is searched: above an installed game are all the other games.
-        if game.lastPathComponent.uppercased() == "PS3_GAME" { look(game.deletingLastPathComponent(), 3) }
-        if let sfo = try? Data(contentsOf: game.appendingPathComponent("PARAM.SFO")),
-           let serial = matches("[BN][A-Z]{3}[0-9]{5}", String(decoding: sfo, as: UTF8.self)).first?[0] {
-            dirs.append(root.appendingPathComponent("dev_hdd0/game/\(serial)/TROPDIR"))
-        }
-        var out: [String: URL] = [:]
-        for dir in dirs {
-            for npId in list(dir) where npId.hasPrefix("NPWR") && out[npId] == nil {
-                out[npId] = dir.appendingPathComponent("\(npId)/TROPHY.TRP")
-            }
-        }
-        return out
-    }
-
-    /// One file out of a PS3 TROPHY.TRP (layout from RPCS3's Loader/TRP.h).
-    static func trpEntry(_ name: String, _ data: Data) -> String? {
-        trpData(name, data).map { String(decoding: $0, as: UTF8.self) }
-    }
-
-    static func trpData(_ name: String, _ data: Data) -> Data? {
-        let d = Data(data)
-        func be(_ at: Int, _ n: Int) -> UInt64 { d[at..<at + n].reduce(0) { $0 << 8 | UInt64($1) } }
-        guard d.count >= 64, be(0, 4) == 0xDCA24D00 else { return nil }
-        for i in 0..<min(Int(be(16, 4)), 1024) {
-            let e = 64 + i * 64
-            guard e + 64 <= d.count else { break }
-            guard String(decoding: d[e..<e + 32].prefix { $0 != 0 }, as: UTF8.self) == name else { continue }
-            let offset = be(e + 32, 8), size = be(e + 40, 8)
-            guard offset <= UInt64(d.count), size <= UInt64(d.count) - offset else { return nil }
-            return Data(d[Int(offset)..<Int(offset + size)])
-        }
-        return nil
-    }
-
-    /// Unlocked trophy ids and times from TROPUSR.DAT (big-endian; layout from RPCS3's Loader/TROPUSR.h).
-    static func tropusr(_ data: Data) -> [Int: Int] {
-        let b = [UInt8](data)
-        func be(_ at: Int, _ n: Int) -> UInt64 { b[at..<at + n].reduce(0) { $0 << 8 | UInt64($1) } }
-        guard b.count >= 48, be(0, 4) == 0x818F54AD else { return [:] }
-        var out: [Int: Int] = [:]
-        for t in 0..<min(Int(be(8, 4)), 16) {
-            let h = 48 + t * 32
-            guard h + 32 <= b.count, be(h, 4) == 6 else { continue }
-            let stride = 16 + Int(be(h + 4, 4)), count = min(Int(be(h + 12, 4)), 1024)
-            let offset = Int(min(be(h + 16, 8), UInt64(b.count)))
-            guard stride >= 48 else { continue }
-            for i in 0..<count {
-                let e = offset + i * stride
-                guard e + 48 <= b.count else { break }
-                guard be(e + 20, 4) != 0 else { continue }
-                // CellRtcTick: microseconds since year 1.
-                out[Int(be(e + 16, 4))] = max(0, Int(be(e + 40, 8) / 1_000_000) - 62_135_596_800)
-            }
-        }
-        return out
     }
 
     // MARK: - shadPS4
@@ -271,15 +138,15 @@ public enum LocalTrophies {
     // MARK: - Panel
 
     /// The first set is the game's page; any others are its subsets, which Steam shows as separate achievement sets.
-    static func payload(_ sets: [TrophySet], _ emu: Emu) -> PanelPayload {
-        var out = page(sets[0], 0, emu)
-        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset, emu) }.filter { $0.state == "matched" }
+    static func payload(_ sets: [TrophySet]) -> PanelPayload {
+        var out = page(sets[0], 0)
+        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset) }.filter { $0.state == "matched" }
         return out
     }
 
     /// `s` keeps trophy ids apart between sets.
-    static func page(_ set: TrophySet, _ s: Int, _ emu: Emu) -> PanelPayload {
-        let console = emu == .rpcs3 ? "PlayStation 3" : "PlayStation 4"
+    static func page(_ set: TrophySet, _ s: Int) -> PanelPayload {
+        let console = "PlayStation 4"
         let grades = ["P": "Platinum", "G": "Gold", "S": "Silver", "B": "Bronze"]
         let points = ["P": 300, "G": 90, "S": 30, "B": 15]
         let day = PanelBuilder.dayText(.current, .current)
