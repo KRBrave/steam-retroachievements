@@ -24,12 +24,40 @@ public enum LocalTrophies {
         let args = tokens(shortcut.launchOptions)
         var sets = emu == .rpcs3 ? rpcs3Sets(folder, args) : shadSets(folder, args, appData)
         if emu == .shadps4, sets.isEmpty { sets = oldShadSets(folder, args, appData) }
+        if sets.isEmpty, hasNoTrophies(emu, folder, args) {
+            var out = PanelPayload(state: "noSet")
+            out.message = "This \(emu == .rpcs3 ? "PS3" : "PS4") game has no achievements."
+            return out
+        }
         guard !sets.isEmpty else {
             var out = PanelPayload(state: "error")
             out.message = "No trophy files found. Launch the game once, and make sure the shortcut's Launch Options contain the path to its EBOOT.BIN."
             return out
         }
         return payload(sets, emu)
+    }
+
+    /// True only when the game itself is found and carries no trophy set. A wrong path or an unplayed game is not that.
+    static func hasNoTrophies(_ emu: Emu, _ root: URL, _ args: [String]) -> Bool {
+        for arg in args {
+            var dir: URL
+            if emu == .rpcs3, arg.hasPrefix("%RPCS3_GAMEID%:") {
+                dir = root.appendingPathComponent("dev_hdd0/game/" + String(arg.dropFirst("%RPCS3_GAMEID%:".count)))
+            } else if exists(URL(fileURLWithPath: arg)) {
+                dir = URL(fileURLWithPath: arg)
+            } else { continue }
+            for _ in 0..<4 {
+                if emu == .rpcs3 {
+                    for game in [dir, dir.appendingPathComponent("PS3_GAME")] where exists(game.appendingPathComponent("PARAM.SFO")) {
+                        return !list(game.appendingPathComponent("TROPDIR")).contains { $0.hasPrefix("NPWR") }
+                    }
+                } else if exists(dir.appendingPathComponent("sce_sys/param.sfo")) {
+                    return !exists(dir.appendingPathComponent("sce_sys/npbind.dat"))
+                }
+                dir = dir.deletingLastPathComponent()
+            }
+        }
+        return false
     }
 
     // MARK: - RPCS3

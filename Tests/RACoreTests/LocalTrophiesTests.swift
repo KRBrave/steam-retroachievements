@@ -69,6 +69,29 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(panel.achievements.first?.unlockedAt == 3000)
 }
 
+@Test func saysWhenAPs3GameHasNoTrophies() throws {
+    let root = temp()
+    try write(Data(), root.appendingPathComponent("disc/PS3_GAME/USRDIR/EBOOT.BIN"))
+    try write(Data(), root.appendingPathComponent("disc/PS3_GAME/PARAM.SFO"))
+    let shortcut = ShortcutInfo(appid: 5, name: "g", exe: root.appendingPathComponent("rpcs3.exe").path,
+                                launchOptions: "\"\(root.appendingPathComponent("disc/PS3_GAME/USRDIR/EBOOT.BIN").path)\"")
+    let panel = try #require(LocalTrophies.panel(for: shortcut))
+    #expect(panel.state == "noSet")
+    #expect(panel.message == "This PS3 game has no achievements.")
+}
+
+@Test func translatesTrophyText() async throws {
+    let translator = TrophyTranslator(file: nil) { _ in Data(#"[[["Game\n","x"],["Title\n","y"],["Text","z"]],null,"ja"]"#.utf8) }
+    var panel = PanelPayload(state: "matched")
+    panel.achievements = [.init(id: 1, title: "題", description: "文", points: 0, badgeURL: "", unlocked: false, hardcore: false,
+                                unlockedText: nil, rarityText: nil, unlockedDay: nil, rarity: nil, unlockedAt: nil, missable: false)]
+    panel.game = .init(id: -1, title: "ゲーム", consoleName: "PlayStation 3", iconURL: "", raURL: "", details: [])
+    let out = await translator.translate(panel)
+    #expect(out.game?.title == "Game")
+    #expect(out.achievements.first?.title == "Title")
+    #expect(out.achievements.first?.description == "Text")
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }

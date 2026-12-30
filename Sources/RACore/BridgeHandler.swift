@@ -643,7 +643,7 @@ public final class BridgeHandler: BridgeHandling {
 
     private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
         // RPCS3 and shadPS4 trophies are local files: no RetroAchievements sign-in or network needed.
-        if let trophies = LocalTrophies.panel(for: shortcut) { return trophies }
+        if let trophies = LocalTrophies.panel(for: shortcut) { return await TrophyTranslator.shared.translate(trophies) }
         guard let s = await services() else { return PanelBuilder.signedOut() }
         if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {
             return await payload(for: .matched(gameId: gameId, consoleId: consoleId, verification: .verified), shortcut, s, fresh: fresh)
