@@ -145,6 +145,7 @@ private func gridDB(override: [String: (Data, Int)] = [:]) -> FakeTransport {
         ("Last of Us, The: Part II", "The Last of Us: Part II"),
         ("Disk Warrior", "Disk Warrior"),
         ("Dr. Mario", "Dr. Mario"),
+        ("God of War® III", "God of War III"), ("Uncharted™: Drake's Fortune™", "Uncharted: Drake's Fortune"), ("inFAMOUS™2", "inFAMOUS 2"),
     ]
     for (raw, want) in cases { #expect(SteamGridDB.clean(raw) == want, "\(raw)") }
     #expect(SteamGridDB.searchTerms("Pokemon - Red Version") == ["Pokemon - Red Version", "Pokemon: Red Version", "Pokemon"])

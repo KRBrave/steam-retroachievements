@@ -2,6 +2,7 @@ import Foundation
 
 /// What `steam/inject.js` draws. Field names are the contract with the script.
 public struct PanelPayload: Codable, Equatable, Sendable {
+    public var provider: String?
     public var state: String  // "signedOut" | "hidden" | "notMatched" | "matched" | "noSet" | "error"
     public var message: String?
     public var notice: String?
@@ -16,7 +17,8 @@ public struct PanelPayload: Codable, Equatable, Sendable {
     public var news: [ActivityNews] = []
     public var award: Award?
     public struct Game: Codable, Equatable, Sendable {
-        public var id: Int
+        public var id: Int?
+        public var localID: String?
         public var title, consoleName, iconURL, raURL: String
         public var details: [Detail]
         public var forumTopicId: Int?
@@ -33,9 +35,11 @@ public struct PanelPayload: Codable, Equatable, Sendable {
     }
     public struct Summary: Codable, Equatable, Sendable { public var text, pointsText: String; public var hardcoreText, awardText: String?; public var percent: Int }
     public struct Row: Codable, Equatable, Sendable {
-        public var id: Int
+        public var id: Int?
+        public var localID: String?
         public var title, description: String
-        public var points: Int
+        public var grade, group: String?
+        public var points: Int?
         public var badgeURL: String
         public var unlocked, hardcore: Bool
         public var unlockedText, rarityText: String?

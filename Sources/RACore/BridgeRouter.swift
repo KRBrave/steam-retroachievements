@@ -25,10 +25,11 @@ public struct BridgeRouter: Sendable {
         }
     }
 
-    /// Links from the page may only open RetroAchievements itself, and its guides on GitHub (a trust boundary: the page is Steam's).
+    /// Links from the page may only open RetroAchievements itself, its guides on GitHub, and RPCS3's site, forum and wiki (a trust boundary: the page is Steam's).
     public static func isAllowedExternalURL(_ s: String) -> Bool {
         guard let c = URLComponents(string: s) else { return false }
         guard c.scheme == "https" else { return false }
-        return c.host == "retroachievements.org" || (c.host == "github.com" && c.path.hasPrefix("/RetroAchievements/") && !c.path.contains(".."))
+        return ["retroachievements.org", "rpcs3.net", "forums.rpcs3.net", "wiki.rpcs3.net"].contains(c.host)
+            || (c.host == "github.com" && c.path.hasPrefix("/RetroAchievements/") && !c.path.contains(".."))
     }
 }

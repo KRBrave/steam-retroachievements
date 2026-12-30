@@ -73,10 +73,11 @@ public struct SteamGridDB: Sendable {
 
     // MARK: matching
 
-    /// ROM and RA names to something SteamGridDB knows: no tags, revision or disc suffixes, "Zelda, The" as "The Zelda".
+    /// ROM and RA names to something SteamGridDB knows: no trademark signs, tags, revision or disc suffixes, "Zelda, The" as "The Zelda".
     static func clean(_ title: String) -> String {
         var s = title
         for (pattern, template) in [
+            (#"[\u2122\u00AE\u00A9](?=\w)"#, " "), (#"[\u2122\u00AE\u00A9]"#, ""),  // PS3 titles have them
             (#"\.(zip|7z|nes|sfc|smc|gba|gbc|gb|n64|z64|v64|nds|3ds|iso|cue|chd|bin|gen|md|sms|gg|pce|a26|rom)$"#, ""),
             (#"\([^)]*\)|\[[^\]]*\]|~[^~]*~"#, " "),
             (#"\s+(?:Rev\s+[0-9A-Z]{1,2}|(?:Rev|Disc|Disk)\s*[0-9]+)\s*$"#, ""),

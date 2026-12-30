@@ -132,6 +132,7 @@ public struct ShortcutSpec: Encodable, Equatable, Sendable {
 /// Every emulator that can run a console, default first (spec "Adding games").
 public enum EmulatorPreference {
     public static func order(for consoleId: Int) -> [Emulator] {
+        if consoleId == Consoles.ps3.id { return [.rpcs3] }
         let standalone = Emulator.allCases.filter { $0.consoles.contains(consoleId) }
         // shortcut: Flycast is offered for all arcade games but only runs Naomi and Atomiswave; tell them apart by folder if that bites
         return [4, 5, 6, 27].contains(consoleId) ? [.retroarch] + standalone : standalone + [.retroarch]
@@ -154,7 +155,8 @@ public struct Scanner: Sendable {
         let folder = folder.resolvingSymlinksInPath()
         let existingRomPaths = Set(existingRomPaths.map(resolve))
         let consoleOverrides = Dictionary(consoleOverrides.map { (resolve($0.key), $0.value) }) { a, _ in a }
-        return roms(in: folder).map { url in
+        // PS3 disc images are listed with RPCS3's games.
+        return roms(in: folder).filter { !PS3File.exists($0.appendingPathComponent("PS3_GAME/PARAM.SFO")) }.map { url in
             let url = url.resolvingSymlinksInPath()
             let path = url.path, title = Titles.display(Titles.clean(url.lastPathComponent))  // "Zelda, The" as "The Zelda"
             guard let consoleId = console(for: url, root: folder, overrides: consoleOverrides) else {
@@ -295,6 +297,8 @@ public struct Scanner: Sendable {
             let key = dir.resolvingSymlinksInPath().standardizedFileURL.path
             guard visited.insert(key).inserted,
                   let names = try? manager.contentsOfDirectory(atPath: dir.path) else { continue }
+            // Disc and digital game trees contain many .bin files, none standalone ROMs.
+            if names.contains("PARAM.SFO"), names.contains("USRDIR") { continue }
             for name in names where !name.hasPrefix(".") {
                 let child = dir.appendingPathComponent(name)
                 var isDirectory: ObjCBool = false

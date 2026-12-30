@@ -81,7 +81,7 @@ import WinSDK
         let freshMarker = !marker.exists()
         #elseif os(Windows)
         // The Run value starts the copy that set it: point it at this one, so an update unzipped somewhere else is the one that starts at login.
-        if LoginItem.isEnabled, !LoginItem.startsThisCopy { _ = setOpenAtLogin(true) }
+        if !CommandLine.arguments.contains("--no-login-change"), LoginItem.isEnabled, !LoginItem.startsThisCopy { _ = setOpenAtLogin(true) }
         #endif
         #if !os(macOS)  // macOS clears up after itself; listing a Mac app's folder at every start could raise a privacy prompt
         Updater.removeLeftovers(in: URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent())
@@ -101,8 +101,8 @@ import WinSDK
                 AppModel.notify("Restart Steam to finish setup", "Steam reads the setting Steam RetroAchievements needs only when it starts. On a Steam Deck, going back to Game Mode restarts it.")
             }
             #endif
-            // First run: put the sign-in dialog in front of the user as soon as Steam can show it.
-            if state == .connected, credentials == nil { Task { await self.run("window.__sra.openSettings()") } }
+            // First run: put the sign-in dialog in front of the user as soon as Steam can show it (not for a library that only has PS3 games).
+            if state == .connected, credentials == nil { Task { await self.run("window.__sra.welcome()") } }
         }
         steam.onError = { Log.error("steam: \($0)") }
         // The handler only hears about changes: show the starting state too, or a Steam that isn't open leaves the tray at "Starting".

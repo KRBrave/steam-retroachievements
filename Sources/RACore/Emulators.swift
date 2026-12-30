@@ -2,7 +2,7 @@ import Foundation
 
 /// The RetroAchievements emulators that load ROM files and run on macOS, Linux and Windows.
 public enum Emulator: String, Codable, CaseIterable, Sendable {
-    case retroarch, duckstation, pcsx2, ppsspp, dolphin, flycast, skyemu
+    case retroarch, duckstation, pcsx2, ppsspp, dolphin, flycast, skyemu, rpcs3
 
     public var displayName: String {
         switch self {
@@ -13,6 +13,7 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         case .dolphin: "Dolphin"
         case .flycast: "Flycast"
         case .skyemu: "SkyEmu"
+        case .rpcs3: "RPCS3"
         }
     }
 
@@ -43,6 +44,9 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
             ["--state", "--log", "--loglevel", "--root", "--cpu", "--graphics", "--scale", "--timeout", "--appendconfig"]
         case .flycast:
             ["-config", "--config"]
+        case .rpcs3:
+            ["--user-id", "--config", "--input-config", "--savestate", "--last-savestate", "--rsx-capture", "--game-screen", "--hidpi",
+             "--dpi-rounding", "--style", "--stylesheet", "--high-res-timer", "--installfw", "--installpkg", "--decrypt"]
         case .skyemu:
             []
         }
@@ -65,6 +69,7 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         case .dolphin: ["dolphin-emu", "Dolphin"]
         case .flycast: ["flycast"]
         case .skyemu: ["SkyEmu"]
+        case .rpcs3: ["rpcs3"]
         }
     }
 
@@ -78,6 +83,7 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         case .dolphin: "org.DolphinEmu.dolphin-emu"
         case .flycast: "org.flycast.Flycast"
         case .skyemu: nil
+        case .rpcs3: "net.rpcs3.RPCS3"
         }
     }
 
@@ -91,6 +97,7 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         case .dolphin: [16, 19]
         case .flycast: [40, 27]
         case .skyemu: [4, 6, 5]
+        case .rpcs3: [Consoles.ps3.id]
         }
     }
 
@@ -98,6 +105,7 @@ public enum Emulator: String, Codable, CaseIterable, Sendable {
         switch self {
         case .retroarch: "-f -L \"\(coreFile ?? "")\" \"\(rom)\""
         case .duckstation, .pcsx2: "-batch -- \"\(rom)\""
+        case .rpcs3: "--no-gui \"\(rom)\""
         case .dolphin: "-b -e \"\(rom)\""
         case .ppsspp, .flycast, .skyemu: "\"\(rom)\""
         }
@@ -134,7 +142,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
     /// Steam ROM Manager's "append arguments to executable" (EmuDeck's default) puts them there and leaves Launch Options empty.
     /// Launch Options with `%command%` get the Target in its place, so what comes before it is env vars and wrappers (gamemoderun, mangohud).
     public static func parse(exe: String, launchOptions: String, backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> EmulatorLaunch? {
-        let target = tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        let target = exe.lowercased().hasSuffix("rpcs3.exe") ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
         let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
         return parse(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
     }
@@ -209,7 +217,9 @@ public struct EmulatorLaunch: Equatable, Sendable {
             }
             i += 1
         }
-        let rom = explicitRom.map(stripLegacyQuotes) ?? bestRomCandidate(positionals.map(stripLegacyQuotes))
+        // RPCS3 starts the first one and hands the rest to the game.
+        let candidates = emulator == .rpcs3 ? Array(positionals.prefix(1)) : positionals
+        let rom = explicitRom.map(stripLegacyQuotes) ?? bestRomCandidate(candidates.map(stripLegacyQuotes))
         return EmulatorLaunch(emulator: emulator, coreFile: core, romPath: rom)
     }
 
@@ -217,7 +227,7 @@ public struct EmulatorLaunch: Equatable, Sendable {
     /// that can't be started by appending emulator arguments.
     static func extractLauncher(exe: String, launchOptions: String,
                                 backslashEscapes: Bool = EmulatorLaunch.backslashEscapes) -> (emulator: Emulator, launcher: Launcher, isWrapperScript: Bool)? {
-        let target = tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
+        let target = exe.lowercased().hasSuffix("rpcs3.exe") ? [exe] : tokenize(exe, backslashEscapes: backslashEscapes), options = tokenize(launchOptions, backslashEscapes: backslashEscapes)
         let after = options.firstIndex(of: "%command%").map { options[($0 + 1)...] } ?? options[...]
         return extractLauncher(exePath: target.first ?? exe, args: Array(target.dropFirst() + after))
     }

@@ -7,10 +7,12 @@ public struct Console: Equatable, Sendable {
     public let folders: [String]
     /// RetroArch cores without the `_libretro.<ext>` suffix, default first.
     public let cores: [String]
-    public var name: String { String(cString: rc_console_name(UInt32(id))) }
+    public var name: String { id == Consoles.ps3.id ? "PlayStation 3" : String(cString: rc_console_name(UInt32(id))) }
 }
 
 public enum Consoles {
+    // Local platform only. Keep it out of RA's console lists and hash matching.
+    static let ps3 = Console(id: -3, folders: ["ps3"], cores: [])
     // Consoles with no libretro core on macOS are left out: nothing can launch them.
     // Folder names include EmuDeck's (ES-DE's); cores include the ones its Steam ROM Manager parsers launch.
     public static let all: [Console] = [
@@ -84,7 +86,7 @@ public enum Consoles {
         (81, ["fds"], ["mesen", "fceumm", "nestopia"]),
     ].map { Console(id: $0.0, folders: $0.1, cores: $0.2) }
 
-    public static func byID(_ id: Int) -> Console? { all.first { $0.id == id } }
+    public static func byID(_ id: Int) -> Console? { id == ps3.id ? ps3 : all.first { $0.id == id } }
 
     public static func forFolder(_ folderName: String) -> Console? {
         let name = folderName.lowercased()

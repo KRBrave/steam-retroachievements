@@ -96,7 +96,7 @@ let raExe = "\"/Applications/RetroArch.app/Contents/MacOS/RetroArch\""
     // Older EmuDeck parsers wrapped the ROM in single quotes inside double quotes.
     #expect(EmulatorLaunch.parse(exe: "\"/home/deck/Emulation/tools/launchers/duckstation.sh\"", launchOptions: "-batch \"'/r/psx/a.chd'\"")?.romPath == "/r/psx/a.chd")
     #expect(EmulatorLaunch.parse(exe: "/home/deck/Applications/pcsx2-v2.2.0-linux-appimage-x64-Qt.AppImage", launchOptions: "\"/r/a.iso\"")?.emulator == .pcsx2)
-    #expect(EmulatorLaunch.parse(exe: "/home/deck/Emulation/tools/launchers/rpcs3.sh", launchOptions: "\"/r/a.iso\"") == nil)
+    #expect(EmulatorLaunch.parse(exe: "/home/deck/Emulation/tools/launchers/rpcs3.sh", launchOptions: "\"/r/a.iso\"")?.emulator == .rpcs3)
     // EmuDeck's Steam ROM Manager parsers append the arguments to the Target and leave Launch Options empty.
     let appended = EmulatorLaunch.parse(exe: "\"/run/media/mmcblk0p1/Emulation/tools/launchers/duckstation.sh\" -batch -fullscreen -nogui \"/r/psx/A (USA).chd\"", launchOptions: "")
     #expect(appended == EmulatorLaunch(emulator: .duckstation, coreFile: nil, romPath: "/r/psx/A (USA).chd"))
@@ -126,7 +126,7 @@ let raExe = "\"/Applications/RetroArch.app/Contents/MacOS/RetroArch\""
     #expect(ra == EmulatorLaunch(emulator: .retroarch, coreFile: #"cores\mgba_libretro.dll"#, romPath: #"C:\Emulation\roms\gba\a.gba"#))
     #expect(Consoles.forCore(file: ra?.coreFile ?? "").map(\.id) == [4, 5, 6])
     #expect(EmulatorLaunch.parse(exe: wrap(#"C:\Emulation\tools\launchers\pcsx2.ps1 'C:\Emulation\roms\ps2\a.iso'"#), launchOptions: "", backslashEscapes: false)?.emulator == .pcsx2)
-    #expect(EmulatorLaunch.parse(exe: wrap(#"C:\Emulation\tools\launchers\rpcs3.ps1 'C:\a.iso'"#), launchOptions: "", backslashEscapes: false) == nil)
+    #expect(EmulatorLaunch.parse(exe: wrap(#"C:\Emulation\tools\launchers\rpcs3.ps1 'C:\a.iso'"#), launchOptions: "", backslashEscapes: false)?.emulator == .rpcs3)
     #expect(EmulatorLaunch.parse(exe: #""C:\Windows\System32\cmd.exe""#, launchOptions: "/c dir", backslashEscapes: false) == nil)
     // EmuDeck's own PCSX2 is pcsx2-qtx64.exe.
     #expect(EmulatorLaunch.parse(exe: #""C:\Users\u\AppData\Roaming\emudeck\Emulators\PCSX2-Qt\pcsx2-qtx64.exe""#, launchOptions: #""C:\r\a.iso""#, backslashEscapes: false)?.emulator == .pcsx2)
