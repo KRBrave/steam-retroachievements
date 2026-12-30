@@ -910,7 +910,7 @@
     if (p.subsets?.length) rows.push(labelled("Subsets", subsetRow(doc, p), unlocked.length > 0 || locked.length > 0));
     const body = s && el(doc, "div", { class: c(D, "Body") }, rows,
       el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, "View My Achievements"));
-    return section(doc, "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
+    return section(doc, p.game.raURL ? "RetroAchievements" : "Trophies", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
   };
 
 
@@ -963,7 +963,7 @@
   const sel = (cls) => "." + CSS.escape((cls ?? "").split(" ")[0]);
 
   // Signing in and choosing the game happen on the desktop library page; Big Picture only says so.
-  const messageSection = (doc, p) => section(doc, current?.bpm ? "Achievements" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
+  const messageSection = (doc, p) => section(doc, current?.bpm ? "Achievements" : /trophy/i.test(p.message ?? "") ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
     el(doc, "div", { class: c(K.details(), "Body") + " sra-message" },
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings() }, "Sign In"),
@@ -1225,7 +1225,7 @@
     const best = allBoards(current.lb?.sets ?? []).filter((b) => b.top).slice(0, 8).map((b) => tile(b.kind === "time" ? "Best Time" : "Top Score", b.kind === "time" ? LB_TIME_SVG : LB_SCORE_SVG, b.title,
       [el(doc, "strong", {}, b.top.score), b.description], b.top, b.url));
     const colour = (r) => r.badgeURL.replace("_lock.png", ".png"), rarest = p.achievements.filter((r) => r.rarity != null).sort((x, y) => x.rarity - y.rarity)[0];
-    const pages = [others && !comments.length && tile("Comments", NEWS_SVG, `Comments on ${g.title}`, "Read what players say about this game, or add your own.", site, `${page}/comments`),
+    const pages = !g.raURL ? [] : [others && !comments.length && tile("Comments", NEWS_SVG, `Comments on ${g.title}`, "Read what players say about this game, or add your own.", site, `${page}/comments`),
       rarest && card("", () => openRA(achievementURL(rarest)), "rarest", { user: rarest.title, avatarURL: colour(rarest) }, pic("sra-emblem sra-pixels", colour(rarest), rarest.rarity ? `Rarest: ${rarest.rarity.toFixed(1)}% of players have it` : "Rarest: nobody has it yet")),
       g.guideURL && tile("Community Guide", g.iconURL, `${g.title} guide`, "Tips for its achievements, written by players.", site, g.guideURL),
       g.forumTopicId && tile("Discussion", NEWS_SVG, `${g.title} forum topic`, "Talk about the game and its achievements with other players.", site, `${RA}/forums/topic/${g.forumTopicId}`),
@@ -1268,7 +1268,7 @@
     const notice = box.previousElementSibling;
     if (notice) { notice.style.display = "none"; notice.setAttribute("data-sra-hid", ""); }
     const g = p.game, total = p.achievements.length, points = p.achievements.reduce((n, r) => n + r.points, 0), subsets = p.subsets?.length ?? 0;
-    const about = [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points on RetroAchievements${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
+    const about = [total ? `${num(total)} achievement${total === 1 ? "" : "s"} worth ${num(points)} points${g.raURL ? " on RetroAchievements" : ""}${subsets ? `, and ${subsets} subset${subsets === 1 ? "" : "s"} with more` : ""}.` : p.message,
       g.players && `${num(g.players)} player${g.players === 1 ? " has" : "s have"} played this ${g.consoleName} game there.`].filter(Boolean).join(" ");
     const rows = ["Developer", "Publisher", "Console", "Genre", "Released"].map((label) => g.details.find((d) => d.label === label)).filter(Boolean);
     if (p.summary) rows.push({ label: "Points", value: pointsText(p) });

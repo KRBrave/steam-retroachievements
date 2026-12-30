@@ -22,7 +22,8 @@ public enum LocalTrophies {
         if file.contains("rpcs3") { emu = .rpcs3 } else if file.contains("shadps") { emu = .shadps4 } else { return nil }
         let folder = URL(fileURLWithPath: exe).deletingLastPathComponent()
         let args = tokens(shortcut.launchOptions)
-        let sets = emu == .rpcs3 ? rpcs3Sets(folder, args) : shadSets(folder, args, appData)
+        var sets = emu == .rpcs3 ? rpcs3Sets(folder, args) : shadSets(folder, args, appData)
+        if emu == .shadps4, sets.isEmpty { sets = oldShadSets(folder, args, appData) }
         guard !sets.isEmpty else {
             var out = PanelPayload(state: "error")
             out.message = "No trophy files found. Launch the game once, and make sure the shortcut's Launch Options contain the path to its EBOOT.BIN."
@@ -128,6 +129,47 @@ public enum LocalTrophies {
             return nil
         }
     }
+
+    /// Older shadPS4 (up to about 0.12): user/game_data/<title id>/TrophyFiles/trophyNN, with unlocks written into TROP.XML.
+    static func oldShadSets(_ exeFolder: URL, _ args: [String], _ appData: String?) -> [TrophySet] {
+        var ids: [String] = []
+        for arg in args where ids.isEmpty {
+            // The title id comes from the game's param.sfo, else from the arguments themselves ("-g CUSA00001").
+            var dir = URL(fileURLWithPath: arg)
+            for _ in 0..<2 where ids.isEmpty && exists(dir) {
+                if let data = try? Data(contentsOf: dir.appendingPathComponent("sce_sys/param.sfo")) { ids = titleIds(String(decoding: data, as: UTF8.self)) }
+                dir = dir.deletingLastPathComponent()
+            }
+            if ids.isEmpty { ids = titleIds(arg) }
+        }
+        guard let id = ids.first else { return [] }
+        var roots = [exeFolder.appendingPathComponent("user")]
+        if let appData { roots.append(URL(fileURLWithPath: appData).appendingPathComponent("shadPS4")) }
+        for root in roots {
+            let base = root.appendingPathComponent("game_data/\(id)/TrophyFiles")
+            let sets = list(base).sorted().compactMap { name -> TrophySet? in
+                let folder = base.appendingPathComponent(name)
+                guard let xml = try? String(contentsOf: folder.appendingPathComponent("Xml/TROP.XML"), encoding: .utf8) else { return nil }
+                let trophies = elements("trophy", in: xml).compactMap { a, body -> Trophy? in
+                    guard let number = a["id"].flatMap({ Int($0) }) else { return nil }
+                    var time: Int?
+                    if a["unlockstate"] == "true" {
+                        let stamp = a["timestamp"].flatMap { Int($0) } ?? 0
+                        // Either Unix seconds or microseconds since year 1.
+                        time = stamp > 1_000_000_000_000 ? stamp / 1_000_000 - 62_135_596_800 : stamp
+                    }
+                    return Trophy(id: number, name: child("name", body), detail: child("detail", body), grade: a["ttype"] ?? "",
+                                  hidden: a["hidden"] == "yes", unlockedAt: time,
+                                  icon: folder.appendingPathComponent(String(format: "Icons/TROP%03d.PNG", number)))
+                }
+                return TrophySet(npId: id, title: child("title-name", xml), trophies: trophies)
+            }
+            if !sets.isEmpty { return sets }
+        }
+        return []
+    }
+
+    static func titleIds(_ text: String) -> [String] { matches("CUSA[0-9]{5}", text).map { $0[0] } }
 
     static func npCommIds(_ data: Data) -> [String] {
         let text = String(decoding: data, as: UTF8.self)

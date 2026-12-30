@@ -60,6 +60,15 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(panel.achievements.first?.unlockedAt == 2000)
 }
 
+@Test func readsOldShadPs4Trophies() throws {
+    let root = temp()
+    let xml = #"<trophyconf><title-name>Old</title-name><trophy id="000" ttype="B" unlockstate="true" timestamp="3000"><name>A</name><detail>b</detail></trophy></trophyconf>"#
+    try write(Data(xml.utf8), root.appendingPathComponent("user/game_data/CUSA00003/TrophyFiles/trophy00/Xml/TROP.XML"))
+    let shortcut = ShortcutInfo(appid: 4, name: "g", exe: root.appendingPathComponent("shadPS4.exe").path, launchOptions: "-g CUSA00003")
+    let panel = try #require(LocalTrophies.panel(for: shortcut, appData: nil))
+    #expect(panel.achievements.first?.unlockedAt == 3000)
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }
