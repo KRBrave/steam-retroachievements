@@ -59,7 +59,9 @@ jobs:
         timeout-minutes: 2
         run: |
           app="$PWD/steam-retroachievements-linux/steam-retroachievements"
+          # Foundation takes the home folder from the user database, not from HOME; CFFIXED_USER_HOME comes before both.
           export HOME="$(mktemp -d)" PATH="$(mktemp -d):$PATH"
+          export CFFIXED_USER_HOME="$HOME"
           data="$HOME/.local/share/steam-retroachievements"
           files=("$HOME/.steam/steam/.cef-enable-remote-debugging" "$HOME/.local/share/applications/steam-retroachievements.desktop" "$data/steam-retroachievements.pid")
           mkdir -p "$HOME/.steam/steam"
