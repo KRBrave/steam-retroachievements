@@ -104,6 +104,31 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(out.translationNote == nil)
 }
 
+@Test func listsASetRpcs3HasNotUnpackedYet() throws {
+    let root = temp()
+    try write(Data(), root.appendingPathComponent("disc/PS3_GAME/USRDIR/EBOOT.BIN"))
+    // A TRP holding one file, TROPCONF.SFM.
+    var trp = be(0xDCA24D00, 4) + be(1, 4) + be(0, 8) + be(1, 4) + be(64, 4) + [UInt8](repeating: 0, count: 40)
+    var name = [UInt8]("TROPCONF.SFM".utf8)
+    name += [UInt8](repeating: 0, count: 32 - name.count)
+    trp += name + be(128, 8) + be(UInt64(conf.count), 8) + [UInt8](repeating: 0, count: 16) + [UInt8](conf)
+    try write(Data(trp), root.appendingPathComponent("disc/PS3_GAME/TROPDIR/NPWR00009_00/TROPHY.TRP"))
+    let shortcut = ShortcutInfo(appid: 6, name: "g", exe: root.appendingPathComponent("rpcs3.exe").path,
+                                launchOptions: "\"\(root.appendingPathComponent("disc/PS3_GAME/USRDIR/EBOOT.BIN").path)\"")
+    let panel = try #require(LocalTrophies.panel(for: shortcut))
+    #expect(panel.achievements.count == 2)
+    #expect(panel.achievements.allSatisfy { !$0.unlocked })
+}
+
+@Test func keepsTrophySetsApart() {
+    let trophy = LocalTrophies.Trophy(id: 0, name: "A", detail: "", grade: "B", hidden: false, unlockedAt: nil, icon: temp())
+    let panel = LocalTrophies.payload([.init(npId: "NPWR00001_00", title: "One", trophies: [trophy]),
+                                       .init(npId: "NPWR00002_00", title: "Two", trophies: [trophy])], .rpcs3)
+    #expect(panel.game?.title == "One")
+    #expect(panel.subsets.map { $0.game?.title } == ["Two"])
+    #expect(panel.subsets.first?.achievements.first?.id == 1000)
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }

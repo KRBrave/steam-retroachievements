@@ -10,6 +10,7 @@ public enum LocalTrophies {
         var hidden: Bool
         var unlockedAt: Int?  // Unix seconds
         var icon: URL
+        var iconData: Data? = nil  // set when the picture is still packed in TROPHY.TRP
     }
 
     struct TrophySet { var npId, title: String; var trophies: [Trophy] }
@@ -82,31 +83,66 @@ public enum LocalTrophies {
             }
             dir = dir.deletingLastPathComponent()
         }
+        guard let tropDir else { return [] }
+        let packed = trophyFiles(root, tropDir)
         let home = root.appendingPathComponent("dev_hdd0/home")
-        return npIds.compactMap { npId in
+        return packed.keys.sorted().compactMap { npId in
+            let trp = packed[npId].flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
+            let entry = { (name: String) -> String? in trp.flatMap { trpEntry(name, $0) } }
             // The profile that played it last.
             let folders = list(home).map { home.appendingPathComponent("\($0)/trophy/\(npId)") }
                 .filter { exists($0.appendingPathComponent("TROPCONF.SFM")) }
-            guard let folder = folders.max(by: { modified($0.appendingPathComponent("TROPUSR.DAT")) < modified($1.appendingPathComponent("TROPUSR.DAT")) }),
-                  let xml = try? String(contentsOf: folder.appendingPathComponent("TROPCONF.SFM"), encoding: .utf8) else { return nil }
-            let unlocks = tropusr((try? Data(contentsOf: folder.appendingPathComponent("TROPUSR.DAT"))) ?? Data())
-            let trp = tropDir.flatMap { try? Data(contentsOf: $0.appendingPathComponent("\(npId)/TROPHY.TRP"), options: .mappedIfSafe) }
-            let english = ["TROP_01.SFM", "TROP_18.SFM"].lazy.compactMap { name in trp.flatMap { trpEntry(name, $0) } }.first ?? ""
+            let folder = folders.max(by: { modified($0.appendingPathComponent("TROPUSR.DAT")) < modified($1.appendingPathComponent("TROPUSR.DAT")) })
+            // A game with several sets has RPCS3 unpack each only once that part is played: list the others from the game's own file.
+            let installed = folder.flatMap { try? String(contentsOf: $0.appendingPathComponent("TROPCONF.SFM"), encoding: .utf8) }
+            guard let xml = installed ?? entry("TROPCONF.SFM") ?? entry("TROP.SFM") else { return nil }
+            let unlocks = tropusr(folder.flatMap { try? Data(contentsOf: $0.appendingPathComponent("TROPUSR.DAT")) } ?? Data())
+            let english = entry("TROP_01.SFM") ?? entry("TROP_18.SFM") ?? ""
             var texts: [Int: String] = [:]
             for (a, body) in elements("trophy", in: english) { if let id = a["id"].flatMap({ Int($0) }) { texts[id] = body } }
             let trophies = elements("trophy", in: xml).compactMap { a, body -> Trophy? in
                 guard let id = a["id"].flatMap({ Int($0) }) else { return nil }
-                let text = texts[id] ?? body
+                let text = texts[id] ?? body, picture = String(format: "TROP%03d.PNG", id)
                 return Trophy(id: id, name: child("name", text), detail: child("detail", text), grade: a["ttype"] ?? "",
                               hidden: a["hidden"] == "yes", unlockedAt: unlocks[id],
-                              icon: folder.appendingPathComponent(String(format: "TROP%03d.PNG", id)))
+                              icon: (folder ?? tropDir).appendingPathComponent(picture),
+                              iconData: folder == nil ? trp.flatMap { trpData(picture, $0) } : nil)
             }
             return TrophySet(npId: npId, title: child("title-name", xml), trophies: trophies)
         }
     }
 
+    /// Every trophy set belonging to the game: its own TROPDIR, others on the same disc, and an installed update's.
+    static func trophyFiles(_ root: URL, _ tropDir: URL) -> [String: URL] {
+        let game = tropDir.deletingLastPathComponent()
+        var dirs = [tropDir]
+        func look(_ dir: URL, _ depth: Int) {
+            for name in list(dir) {
+                let child = dir.appendingPathComponent(name)
+                if name.uppercased() == "TROPDIR" { dirs.append(child) } else if depth > 1 { look(child, depth - 1) }
+            }
+        }
+        // Only a disc's own folder is searched: above an installed game are all the other games.
+        if game.lastPathComponent.uppercased() == "PS3_GAME" { look(game.deletingLastPathComponent(), 3) }
+        if let sfo = try? Data(contentsOf: game.appendingPathComponent("PARAM.SFO")),
+           let serial = matches("[BN][A-Z]{3}[0-9]{5}", String(decoding: sfo, as: UTF8.self)).first?[0] {
+            dirs.append(root.appendingPathComponent("dev_hdd0/game/\(serial)/TROPDIR"))
+        }
+        var out: [String: URL] = [:]
+        for dir in dirs {
+            for npId in list(dir) where npId.hasPrefix("NPWR") && out[npId] == nil {
+                out[npId] = dir.appendingPathComponent("\(npId)/TROPHY.TRP")
+            }
+        }
+        return out
+    }
+
     /// One file out of a PS3 TROPHY.TRP (layout from RPCS3's Loader/TRP.h).
     static func trpEntry(_ name: String, _ data: Data) -> String? {
+        trpData(name, data).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    static func trpData(_ name: String, _ data: Data) -> Data? {
         let d = Data(data)
         func be(_ at: Int, _ n: Int) -> UInt64 { d[at..<at + n].reduce(0) { $0 << 8 | UInt64($1) } }
         guard d.count >= 64, be(0, 4) == 0xDCA24D00 else { return nil }
@@ -116,7 +152,7 @@ public enum LocalTrophies {
             guard String(decoding: d[e..<e + 32].prefix { $0 != 0 }, as: UTF8.self) == name else { continue }
             let offset = be(e + 32, 8), size = be(e + 40, 8)
             guard offset <= UInt64(d.count), size <= UInt64(d.count) - offset else { return nil }
-            return String(decoding: d[Int(offset)..<Int(offset + size)], as: UTF8.self)
+            return Data(d[Int(offset)..<Int(offset + size)])
         }
         return nil
     }
@@ -234,7 +270,15 @@ public enum LocalTrophies {
 
     // MARK: - Panel
 
+    /// The first set is the game's page; any others are its subsets, which Steam shows as separate achievement sets.
     static func payload(_ sets: [TrophySet], _ emu: Emu) -> PanelPayload {
+        var out = page(sets[0], 0, emu)
+        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset, emu) }.filter { $0.state == "matched" }
+        return out
+    }
+
+    /// `s` keeps trophy ids apart between sets.
+    static func page(_ set: TrophySet, _ s: Int, _ emu: Emu) -> PanelPayload {
         let console = emu == .rpcs3 ? "PlayStation 3" : "PlayStation 4"
         let grades = ["P": "Platinum", "G": "Gold", "S": "Silver", "B": "Bronze"]
         let points = ["P": 300, "G": 90, "S": 30, "B": 15]
@@ -243,7 +287,7 @@ public enum LocalTrophies {
 
         var rows: [(order: Int, row: PanelPayload.Row)] = []
         var earned = 0, total = 0
-        for (s, set) in sets.enumerated() {
+        do {
             for t in set.trophies {
                 let unlocked = t.unlockedAt != nil, secret = t.hidden && !unlocked
                 let date = t.unlockedAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil }
@@ -251,7 +295,7 @@ public enum LocalTrophies {
                 total += value
                 if unlocked { earned += value }
                 // Steam's page can't load files from disk, so the icon travels inside the address.
-                let icon = (try? Data(contentsOf: t.icon)).map { "data:image/png;base64," + $0.base64EncodedString() } ?? ""
+                let icon = (t.iconData ?? (try? Data(contentsOf: t.icon))).map { "data:image/png;base64," + $0.base64EncodedString() } ?? ""
                 rows.append((s * 1000 + t.id, .init(
                     id: s * 1000 + t.id, title: secret ? "Hidden trophy" : t.name, description: secret ? "" : t.detail,
                     points: value, badgeURL: icon, unlocked: unlocked, hardcore: false,
@@ -271,8 +315,8 @@ public enum LocalTrophies {
         var out = PanelPayload(state: rows.isEmpty ? "noSet" : "matched")
         out.achievements = rows.map { $0.row }
         // A negative id marks a local set, so nothing asks RetroAchievements about it.
-        let number = Int(sets[0].npId.dropFirst(4).prefix(5)) ?? 1
-        out.game = .init(id: -max(number, 1), title: sets[0].title, consoleName: console,
+        let number = Int(set.npId.dropFirst(4).prefix(5)) ?? 1
+        out.game = .init(id: -(max(number, 1) * 100 + s), title: set.title, consoleName: console,
                          iconURL: out.achievements.first?.badgeURL ?? "", raURL: "",
                          details: [.init(label: "Console", value: console)])
         if !rows.isEmpty {

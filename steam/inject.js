@@ -756,7 +756,7 @@
   // is unlocked, the way a Steam DLC set only counts for players who have the DLC: mastering the game alone still reads 100%.
   const setsOf = (p) => [p, ...(p.subsets ?? []).filter((sp) => sp.state === "matched")];
   const earnedIn = (sp) => sp.achievements.filter((r) => r.unlocked).length;
-  const counted = (p) => setsOf(p).filter((sp, i) => i === 0 || earnedIn(sp) > 0);
+  const counted = (p) => setsOf(p).filter((sp, i) => i === 0 || p.game?.id < 0 || earnedIn(sp) > 0);
   const percent = (n, of) => !of ? 0 : n === of ? 100 : Math.min(99, Math.round(n * 100 / of));
   // Steam's own achievements page (View My Achievements), which draws what feedSteam gave it.
   const openPage = safe(() => {
@@ -870,7 +870,7 @@
   const subsetName = (sp) => /\[Subset - ([^\]]+)\]/.exec(sp.game?.title ?? "")?.[1] ?? sp.game?.title ?? "Subset";
   const subsetRow = (doc, p) => {
     const I = K.icon(), row = iconGrid(doc);
-    row.append(...p.subsets.map((sp) => el(doc, "div", { class: c(I, "AchievementIconWrapper") + " sra-stat", title: `${subsetName(sp)}: ${earnedIn(sp)} of ${sp.achievements.length}`, onclick: () => earnedIn(sp) ? openPage() : openRA(sp.game.raURL) },
+    row.append(...p.subsets.map((sp) => el(doc, "div", { class: c(I, "AchievementIconWrapper") + " sra-stat", title: `${subsetName(sp)}: ${earnedIn(sp)} of ${sp.achievements.length}`, onclick: () => earnedIn(sp) || !sp.game.raURL ? openPage() : openRA(sp.game.raURL) },
       el(doc, "img", { class: c(I, "Icon"), src: sp.game.iconURL, alt: "" }))));
     return row;
   };
@@ -907,7 +907,7 @@
     }
     if (unlocked.length > 1) rows.push(iconRow(doc, unlocked.slice(1)));
     if (locked.length) rows.push(labelled("Locked Achievements", iconRow(doc, locked), unlocked.length > 0));
-    if (p.subsets?.length) rows.push(labelled("Subsets", subsetRow(doc, p), unlocked.length > 0 || locked.length > 0));
+    if (p.subsets?.length) rows.push(labelled(p.game.id < 0 ? "Other trophy sets" : "Subsets", subsetRow(doc, p), unlocked.length > 0 || locked.length > 0));
     const translate = safe(async (button) => {
       const appid = current.appid;
       button.textContent = "Translating…";
@@ -918,7 +918,7 @@
       p.translationNote && el(doc, "div", { class: "sra-muted" }, p.translationNote),
       el(doc, "div", { style: "display: flex; justify-content: flex-end; align-items: center; gap: 16px" },
         !current.bpm && !library.games.has(current.appid) && el(doc, "button", { class: "sra-link", onclick: () => openArtwork(current.appid, appStore.GetAppOverviewByAppID(current.appid)?.display_name) }, "Choose artwork"),
-        p.achievements.some((r) => r.secretTitle != null) && el(doc, "button", { class: "sra-link", onclick: () => {
+        hasSecrets(p) && el(doc, "button", { class: "sra-link", onclick: () => {
           if (!revealed.delete(current.appid)) revealed.add(current.appid);
           render(current.payload);
         } }, revealed.has(current.appid) ? "Hide hidden trophies" : "Reveal hidden trophies"),
@@ -930,7 +930,8 @@
 
   // Hidden trophies stay masked until the reader asks to see them, per game.
   const revealed = new Set();
-  const unmask = (appid, p) => !p?.achievements?.some((r) => r.secretTitle != null) ? p : { ...p, achievements: p.achievements.map((r) =>
+  const hasSecrets = (p) => [p, ...(p?.subsets ?? [])].some((sp) => sp?.achievements?.some((r) => r.secretTitle != null));
+  const unmask = (appid, p) => !hasSecrets(p) ? p : { ...p, subsets: (p.subsets ?? []).map((sp) => unmask(appid, sp)), achievements: p.achievements.map((r) =>
     r.secretTitle == null ? r : { ...r, title: revealed.has(appid) ? r.secretTitle : "Hidden trophy", description: revealed.has(appid) ? r.secretDescription : "" }) };
 
   const pointsText = (p) => [p.summary.pointsText, p.summary.hardcoreText].filter(Boolean).join(" · ");
@@ -2618,7 +2619,7 @@
     const sets = counted(p), rows = sets.flatMap((sp) => sp.achievements), key = ["achievements", appid];
     const icon = (r, locked) => r.badgeURL.replace(/(_lock)?\.png$/, locked ? "_lock.png" : ".png") + (!locked && r.unlocked && r.hardcore ? "#hardcore" : "");
     const schema = { appid, language: "english", schema_hash: 1, schema_version: 1, groups: sets.map((sp, g) => ({
-        id: g, name: g ? `${subsetName(sp)} subset` : "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: g,
+        id: g, name: p.game.id < 0 ? (sets.length > 1 ? subsetName(sp) : "") : g ? `${subsetName(sp)} subset` : "", archived: false, ispublic: true, developeronly: false, dlcappid: 0, order: g,
         achievements: sp.achievements.map((r) => ({ internal_key: r.id, api_name: String(r.id), name: r.title, description: describe(r), hidden: false, archived: false,
           icon_achieved: icon(r, false), icon_unachieved: icon(r, true), groupid: g, min_progress: 0, max_progress: 0 })) })) };
     return [
@@ -2677,7 +2678,7 @@
     p = unmask(appid, p);
     const store = steamUI.achievementStore();
     if (!store || p?.state === "error") return;  // a failed fetch keeps what Steam already shows
-    const steamid = window.App?.m_CurrentUser?.strSteamID, main = steamid ? toRows(p) : [];  // the queries are kept per Steam account
+    const steamid = window.App?.m_CurrentUser?.strSteamID, main = !steamid ? [] : p?.game?.id < 0 ? setsOf(p).flatMap(toRows) : toRows(p);  // the queries are kept per Steam account
     if ((!main.length && !steamAchievements.has(appid)) || seeded.get(appid)?.payload === p) return;
     const achieved = main.filter((r) => r.bAchieved), unachieved = main.filter((r) => !r.bAchieved);
     const byID = (list) => Object.fromEntries(list.map((r) => [r.strID, r]));
@@ -3353,7 +3354,7 @@
         if (s.local) {
           s.next = Date.now() + 10000;
           const panel = await call("getPanel", { shortcut: s.shortcut }, 180000);
-          const fresh = (panel?.achievements ?? []).filter((r) => r.unlocked && r.unlockedAt >= s.since - 60 && !toasted.has(`${appid}:${r.id}:${r.unlockedAt}`));
+          const fresh = (panel?.achievements ? setsOf(panel).flatMap((sp) => sp.achievements) : []).filter((r) => r.unlocked && r.unlockedAt >= s.since - 60 && !toasted.has(`${appid}:${r.id}:${r.unlockedAt}`));
           for (const r of fresh) {
             toasted.add(`${appid}:${r.id}:${r.unlockedAt}`);
             toast(appid, { id: r.id, title: r.title, description: r.description, image: r.badgeURL, date: r.unlockedAt });
