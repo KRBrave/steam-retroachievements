@@ -114,9 +114,17 @@ private func big(_ value: UInt64, _ bytes: Int) -> [UInt8] {
 }
 
 @Test func readsXenia360Achievements() throws {
-    let text = { (s: String) in s.utf16.flatMap { big(UInt64($0), 2) } + [0, 0] }
-    var entry = big(28, 4) + big(7, 4) + big(1, 4) + big(15, 4) + big(0x20008, 4) + big((11_644_473_600 + 500) * 10_000_000, 8)
-    entry += text("Win") + text("Won") + text("Win it")
+    let text = { (s: String) -> [UInt8] in
+        var out: [UInt8] = []
+        for unit in s.utf16 { out += big(UInt64(unit), 2) }
+        return out + [0, 0]
+    }
+    var entry: [UInt8] = []
+    for value: UInt64 in [28, 7, 1, 15, 0x20008] { entry += big(value, 4) }
+    entry += big((11_644_473_600 + 500) * 10_000_000, 8)
+    entry += text("Win")
+    entry += text("Won")
+    entry += text("Win it")
     var file: [UInt8] = []
     for value: UInt64 in [0x58444246, 0x10000, 1, 1, 0, 0] { file += big(value, 4) }
     file += big(1, 2)
