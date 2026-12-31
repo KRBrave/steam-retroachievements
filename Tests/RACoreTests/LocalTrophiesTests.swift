@@ -109,6 +109,39 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
     #expect(sets.first?.trophies.first { $0.id == 0 }?.unlockedAt == nil)
 }
 
+private func big(_ value: UInt64, _ bytes: Int) -> [UInt8] {
+    (0..<bytes).reversed().map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) }
+}
+
+@Test func readsXenia360Achievements() throws {
+    let text = { (s: String) in s.utf16.flatMap { big(UInt64($0), 2) } + [0, 0] }
+    var entry = big(28, 4) + big(7, 4) + big(1, 4) + big(15, 4) + big(0x20008, 4) + big((11_644_473_600 + 500) * 10_000_000, 8)
+    entry += text("Win") + text("Won") + text("Win it")
+    var file: [UInt8] = []
+    for value: UInt64 in [0x58444246, 0x10000, 1, 1, 0, 0] { file += big(value, 4) }
+    file += big(1, 2)
+    file += big(7, 8)
+    file += big(0, 4)
+    file += big(UInt64(entry.count), 4)
+    file += entry
+    let parsed = try #require(XboxLibrary.achievements(Data(file)))
+    #expect(parsed.list.first?.name == "Win")
+    #expect(parsed.list.first?.points == 15)
+    #expect(parsed.list.first?.unlockedAt == 500)
+}
+
+@Test func readsTitleIdFromXex() throws {
+    var xex: [UInt8] = Array("XEX2".utf8)
+    xex += [UInt8](repeating: 0, count: 16)
+    for value: UInt64 in [1, 0x00040006, 32] { xex += big(value, 4) }
+    xex += [UInt8](repeating: 0, count: 12)
+    xex += big(0x4D5307E6, 4)
+    xex += [UInt8](repeating: 0, count: 8)
+    let path = temp().appendingPathComponent("Halo/default.xex")
+    try write(Data(xex), path)
+    #expect(XboxLibrary.identify(path)?.id == "4D5307E6")
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }

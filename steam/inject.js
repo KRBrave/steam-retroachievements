@@ -306,6 +306,7 @@
 
   const applyArt = async (appid, art) => {
     await Promise.all(art.images.map((i) => SteamClient.Apps.SetCustomArtworkForApp(appid, i.data, i.ext, i.assetType)));
+    if (!steamUI.isShortcut(appid)) return;  // Steam keeps the icons of its own games
     if (!art.iconPath) {
       if (art.icon) throw new Error("Couldn't save the icon.");
       return;
@@ -1050,10 +1051,10 @@
         hasSecrets(p) && el(doc, "button", { class: "sra-link", onclick: () => {
           if (!revealed.delete(current.appid)) revealed.add(current.appid);
           render(current.payload);
-        } }, revealed.has(current.appid) ? "Hide hidden trophies" : "Reveal hidden trophies"),
+        } }, `${revealed.has(current.appid) ? "Hide" : "Reveal"} hidden ${p.game.consoleName === "Xbox 360" ? "achievements" : "trophies"}`),
         p.canTranslate && el(doc, "button", { class: "sra-link", onclick: (e) => translate(e.currentTarget) }, "Translate to English"),
         el(doc, "button", { class: c(K.button(), "AppDetailsButton", "BottomRight") + " " + steamButton, onclick: openPage }, isPS3(p) ? "View My Trophies" : "View My Achievements")));
-    return section(doc, isPS3(p) || p.game.id < 0 ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
+    return section(doc, p.game.consoleName === "Xbox 360" ? "Achievements" : isPS3(p) || p.game.id < 0 ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"], progressHighlight(doc, p), body);
   };
 
 
@@ -1132,7 +1133,7 @@
   const sel = (cls) => "." + CSS.escape((cls ?? "").split(" ")[0]);
 
   // Signing in and choosing the game happen on the desktop library page; Big Picture only says so.
-  const messageSection = (doc, p) => section(doc, isPS3(p) ? "Trophies" : current?.bpm ? "Achievements" : /PS4 game|PS Vita|eboot/.test(p.message ?? "") ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
+  const messageSection = (doc, p) => section(doc, isPS3(p) ? "Trophies" : current?.bpm ? "Achievements" : /Xbox 360/.test(p.message ?? "") ? "Achievements" : /PS4 game|PS Vita|eboot/.test(p.message ?? "") ? "Trophies" : "RetroAchievements", ["AppDetailsSectionHasLabel", "RightColumnSection"],
     el(doc, "div", { class: c(K.details(), "Body") + " sra-message" },
       el(doc, "div", {}, current?.bpm && (p.state === "signedOut" || p.state === "notMatched") ? `${p.message} Do this on the desktop library page.` : p.message),
       !current?.bpm && p.state === "signedOut" && el(doc, "button", { class: steamButton, onclick: () => openSettings(null, "account") }, "Sign In"),
@@ -2450,6 +2451,36 @@
           el(doc, "div", { class: "sra-muted" }, `${v.games} installed ${v.games === 1 ? "game" : "games"} found.`),
           vitaError]);
       }
+      if (s.xbox) {
+        const x = s.xbox, xboxError = el(doc, "div", { class: "sra-error", role: "alert" });
+        const save = safe(async (change) => {
+          xboxError.textContent = "";
+          const result = await call("configureXbox", change, 600000);
+          if (result.error) { xboxError.textContent = result.error; return; }
+          draw();
+        });
+        const choose = (use) => safe(async () => {
+          const { path } = await call("chooseFolder", {}, 600000);
+          if (path) save(use(path));
+        });
+        const line = (title, detail, ...buttons) => el(doc, "div", { class: "sra-line" },
+          el(doc, "div", { class: "sra-row-main" }, title, el(doc, "div", { class: "sra-muted sra-cut", title: detail }, detail)), ...buttons);
+        const button = (text, onclick) => el(doc, "button", { class: "sra-link", onclick }, text);
+        const profiles = el(doc, "select", { class: "sra-input", "aria-label": "Xenia profile", onchange: () => save({ profile: profiles.value }) },
+          el(doc, "option", { value: "" }, "Whoever played last"), x.profiles.map((id) => el(doc, "option", { value: id }, id)));
+        profiles.value = x.profile ?? "";
+        section("xbox", "Xbox 360", x, [head(doc, "Xbox 360 achievements and games"),
+          el(doc, "div", { class: "sra-muted" }, "Read locally from Xenia Canary."),
+          line("Xenia program", x.program ?? "Taken from your Xenia games in Steam. Locate it to add new games.",
+            button(x.program ? "Change…" : "Locate…", () => save({ locate: true })), x.customProgram && button("Automatic", () => save({ program: "" }))),
+          line("Xenia content folder", x.path ?? "Not found. Choose the folder named content.", button("Choose folder…", choose((path) => ({ directory: path }))),
+            x.custom && button("Automatic", () => save({ directory: "" }))),
+          el(doc, "label", { class: "sra-line" }, "Profile", profiles),
+          head(doc, "Game folders"),
+          ...x.folders.map((path) => line(path, "Added here", button("Remove", () => save({ removeFolder: path })))),
+          button("Add folder…", choose((path) => ({ addFolder: path }))),
+          xboxError]);
+      }
       const appSwitch = (title, method, on, detail) => {
         const state = el(doc, "span", {}, on ? "On" : "Off");
         const input = el(doc, "input", { type: "checkbox", role: "switch", "aria-label": title, onchange: async () => {
@@ -2772,12 +2803,12 @@
       const term = filter.value.toLowerCase().trim(), items = [...st.items, ...playedItems()];
       listed = libraryIds();
       visible = items.filter((it) => !term || `${gameName(it)} ${it.consoleName ?? ""} ${it.id} ${isPS3Game(it) ? `ps3 rpcs3 ${it.statusText} ${it.folder}` : ""}`.toLowerCase().includes(term));
-      const ps = visible.filter((it) => it.appid && /^PlayStation ([34]|Vita)$/.test(it.consoleName ?? "")), installed = visible.filter((it) => it.appid && !ps.includes(it)), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
+      const ps = visible.filter((it) => it.appid && /^(PlayStation ([34]|Vita)|Xbox 360)$/.test(it.consoleName ?? "")), installed = visible.filter((it) => it.appid && !ps.includes(it)), fresh = visible.filter((it) => !it.appid && !it.ra), missing = visible.filter((it) => it.ra);
       visible = [...fresh, ...ps, ...missing, ...installed];
       for (const it of items) it.inView = false;
       observer?.disconnect();
       const children = [];
-      for (const [title, games] of [["Games to add", fresh], ["PS3, PS4 and PS Vita games", ps], [null, missing], ["Already in Steam", installed]]) {
+      for (const [title, games] of [["Games to add", fresh], ["PlayStation and Xbox 360 games", ps], [null, missing], ["Already in Steam", installed]]) {
         if (!games.length) continue;
         children.push(el(doc, "div", { class: "sra-head sra-columns" }, title ? el(doc, "span", {}, `${title} · ${games.length}`) : playedTitle,
           !artwork.on && ["Console", title ? "Emulator" : "Achievements", "Status"].map((label) => el(doc, "span", {}, label)), !title && playedAll));
@@ -3784,6 +3815,22 @@
       // Steam re-rendered the page and dropped our node, Big Picture switched tabs, or the reply came before the page had drawn.
       // Not on Steam's achievements page, which takes the game page's place in Big Picture.
       render(current.payload);
+    }
+  }, () => {
+    const surface = steamUI.surface();
+    if (!surface || surface.bpm) return;
+    const doc = surface.doc, appid = steamUI.appid(surface);
+    const wanted = appid && /\/library\/app\//.test(surface.route) && appStore.GetAppOverviewByAppID(appid) && !steamUI.isShortcut(appid);
+    for (const old of doc.querySelectorAll("[data-sra-art]")) if (!wanted || old.dataset.sraArt !== String(appid)) old.remove();
+    if (!wanted) return;
+    const B = steamUI.classes("GameStatsSection", "MiniAchievements", "AchievementProgressRow");
+    if (!B.AppButtonsContainer || !B.MenuButton) return;
+    for (const bar of doc.querySelectorAll(sel(B.AppButtonsContainer))) {
+      if (bar.querySelector("[data-sra-art]")) continue;
+      const button = el(doc, "div", { class: c(B, "MenuButton") + " Focusable", "data-sra-art": String(appid), title: "Choose artwork",
+        onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) });
+      button.innerHTML = `<div class="${c(B, "DotDotDot")}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg></div>`;
+      bar.insertBefore(button, bar.querySelector(sel(B.FavoriteButton)));
     }
   }, () => {
     if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }

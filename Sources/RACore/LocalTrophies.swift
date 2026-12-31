@@ -9,6 +9,7 @@ public enum LocalTrophies {
         var unlockedAt: Int?  // Unix seconds
         var icon: URL
         var iconData: Data? = nil  // set when the picture is still packed in TROPHY.TRP
+        var points: Int? = nil  // Xbox gamerscore; PlayStation points follow the grade
     }
 
     struct TrophySet { var npId, title: String; var trophies: [Trophy] }
@@ -157,7 +158,7 @@ public enum LocalTrophies {
             for t in set.trophies {
                 let unlocked = t.unlockedAt != nil, secret = t.hidden && !unlocked
                 let date = t.unlockedAt.flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil }
-                let value = points[t.grade] ?? 0
+                let value = t.points ?? points[t.grade] ?? 0
                 total += value
                 if unlocked { earned += value }
                 // Steam's page can't load files from disk, so the icon travels inside the address.
