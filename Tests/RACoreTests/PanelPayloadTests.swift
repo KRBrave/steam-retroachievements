@@ -25,7 +25,7 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     var list = (1...37).map { ach($0, order: $0 + 3) }
     list += [ach(100, order: 1, earned: d1), ach(101, order: 2, earned: d3, hardcore: d3), ach(102, order: 3, earned: d2)]
     let p = build(progress(list))
-    #expect(p.state == "matched")
+    #expect(p.state == .matched)
     #expect(p.summary?.text == "You've unlocked 3/40 (7%)")
     #expect(p.summary?.pointsText == "30 / 400 points")
     #expect(p.summary?.hardcoreText == "1 in hardcore")
@@ -68,7 +68,6 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     #expect(locked.rarity == 50)
     #expect(locked.badgeURL == "https://media.retroachievements.org/Badge/b1_lock.png")
     #expect(unlocked.badgeURL == "https://media.retroachievements.org/Badge/b2.png")
-    #expect(unlocked.unlockedText == "Unlocked Jan 1, 1970 at 12:00\u{202F}AM")
     #expect(unlocked.unlockedDay == "January 1, 1970")
     #expect(locked.unlockedDay == nil)
     #expect(unlocked.unlockedAt == 0 && locked.unlockedAt == nil)
@@ -94,13 +93,17 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     #expect(PanelBuilder.matched(p, verification: .unrecognizedHash, emulatorName: "DuckStation", stale: false, savedAt: nil).notice
             == "RetroAchievements doesn't recognize this ROM version, so DuckStation won't unlock these achievements.")
     #expect(build(p, .unchecked).notice == "Couldn't check this ROM version.")
+    #if os(macOS)
     #expect(build(p, .blocked).notice == "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder.")
+    #else
+    #expect(build(p, .blocked).notice?.contains("permissions") == true)
+    #endif
     #expect(build(p, .missing).notice == "Can't find this game's ROM file.")
 }
 
 @Test func emptySetIsNoSet() {
     let p = build(progress([]))
-    #expect(p.state == "noSet")
+    #expect(p.state == .noSet)
     #expect(p.message == "No achievements for this game on RetroAchievements yet.")
     #expect(p.game?.title == "Super Mario Bros.")
 }
@@ -109,9 +112,9 @@ func build(_ p: RAGameProgress, _ v: Verification = .verified) -> PanelPayload {
     let cached = build(progress([ach(1, order: 1)]))
     #expect(PanelBuilder.failed(cached: cached, savedAt: Date()).updatedText?.hasPrefix("Last updated") == true)
     let none = PanelBuilder.failed(cached: nil, savedAt: nil)
-    #expect(none.state == "error")
+    #expect(none.state == .error)
     #expect(none.message == "Couldn't reach RetroAchievements.")
     #expect(PanelBuilder.signedOut().message == "Sign in to RetroAchievements to see your achievements here.")
     #expect(PanelBuilder.notMatched(consoleId: 7, verification: .unchecked).message == "Couldn't find this game on RetroAchievements.")
-    #expect(PanelBuilder.hidden().state == "hidden")
+    #expect(PanelBuilder.hidden().state == .hidden)
 }

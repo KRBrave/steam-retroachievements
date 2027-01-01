@@ -18,6 +18,11 @@ import WinSDK
     /// A newer release on GitHub, if there is one.
     var update: (version: String, page: URL)?
     var updating = false
+    @ObservationIgnored private var signInAttempt: Foundation.UUID?
+    @ObservationIgnored private var welcomed = false
+    /// Prevents `quitting()` from deleting Steam's debug marker when a newly installed update stops this older copy.
+    private nonisolated static let updateHandoverLock = NSLock()
+    nonisolated(unsafe) private static var handingOverToUpdate = false
 
     @ObservationIgnored let marker: DebugMarker
     @ObservationIgnored let steam: SteamConnection
@@ -34,19 +39,18 @@ import WinSDK
         router = BridgeRouter(handler: BridgeHandler(
             services: { await AppModel.shared.services },
             actions: BridgeActions(
-                openURL: { url in await MainActor.run { AppModel.open(url) } },
+                openURL: { url in AppModel.open(url) },
                 log: { level, message in level == "error" ? Log.error("steam: \(message)") : Log.info("steam: \(message)") },
                 account: { await MainActor.run { (AppModel.shared.credentials?.username, LoginItem.isEnabled) } },
                 signIn: { username, apiKey in await AppModel.shared.signIn(username: username, apiKey: apiKey) },
-                signOut: { await AppModel.shared.signOut() },
+                signOut: { try await AppModel.shared.signOut() },
                 setOpenAtLogin: { on in await AppModel.shared.setOpenAtLogin(on) },
                 keepDebugPort: { await MainActor.run { AppModel.keepDebugPort } },
                 setKeepDebugPort: { on in await AppModel.setKeepDebugPort(on) },
                 uninstall: { await AppModel.shared.uninstall() },
                 updateVersion: { await MainActor.run { AppModel.shared.update?.version } },
                 installUpdate: { await AppModel.shared.installUpdate() },
-                // Detached and off the main actor: xdg-open can hold on until the viewer closes.
-                openLog: { Task.detached { AppModel.open(AppPaths.log) } },
+                openLog: { AppModel.open(AppPaths.log) },
                 credentials: { await MainActor.run { AppModel.shared.credentials } },
                 steamState: { await MainActor.run { "\(AppModel.shared.steamState)" } },
                 chooseFolder: { await AppModel.chooseFolder() },
@@ -75,7 +79,7 @@ import WinSDK
         RunningCopy.takeOver()
         DesktopEntry.install()
         // The login service starts this copy from now on, so an update unpacked somewhere else takes over at the next login too.
-        if LoginItem.isEnabled, (try? String(contentsOf: LoginItem.unitFile, encoding: .utf8))?.contains(AppPaths.executable) != true {
+        if LoginItem.isEnabled, (try? String(contentsOf: LoginItem.unitFile, encoding: .utf8))?.contains(LoginItem.systemdQuoted(AppPaths.executable)) != true {
             _ = setOpenAtLogin(true)
         }
         let freshMarker = !marker.exists()
@@ -101,15 +105,18 @@ import WinSDK
                 AppModel.notify("Restart Steam to finish setup", "Steam reads the setting Steam RetroAchievements needs only when it starts. On a Steam Deck, going back to Game Mode restarts it.")
             }
             #endif
-            // First run: put the sign-in dialog in front of the user as soon as Steam can show it (not for a library that only has PS3 games).
-            if state == .connected, credentials == nil { Task { await self.run("window.__sra.welcome()") } }
+            // First run: put the sign-in dialog in front of the user once per launch (not for a library that only has local games).
+            if state == .connected, credentials == nil, !welcomed {
+                welcomed = true
+                Task { await self.run("window.__sra.welcome()") }
+            }
         }
         steam.onError = { Log.error("steam: \($0)") }
         // The handler only hears about changes: show the starting state too, or a Steam that isn't open leaves the tray at "Starting".
         steam.onStateChange?(steam.state)
         steam.start()  // also while signed out: the Steam panel then shows the sign-in prompt
         Log.info("launched")
-        // No update check in this fork: an upstream release would replace the trophy support.
+        // No update check in this fork: an upstream release would replace your additions.
     }
 
     #if os(Windows)
@@ -121,19 +128,26 @@ import WinSDK
 
     /// nil on success, otherwise the error text for the Settings dialog.
     func signIn(username: String, apiKey: String) async -> String? {
-        let c = RACredentials(username: username.trimmingCharacters(in: .whitespaces), apiKey: apiKey.trimmingCharacters(in: .whitespaces))
+        let c = RACredentials(username: username.trimmingCharacters(in: .whitespacesAndNewlines), apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !c.username.isEmpty, !c.apiKey.isEmpty else { return "Enter your username and Web API key." }
+        let attempt = Foundation.UUID()
+        signInAttempt = attempt
         do { try await RAClient(credentials: c).checkCredentials() } catch RAError.badCredentials {
             return "Couldn't sign in. Check your username and Web API key."
         } catch {
             return "Couldn't reach RetroAchievements. Try again in a moment."
         }
+        guard signInAttempt == attempt else { return "Sign-in cancelled." }
         do { try CredentialStore.save(c) } catch {
             Log.error("saving the sign-in: \(error)")
             return "Couldn't save your sign-in on this computer. The log has the details."
         }
         credentials = c
         services = Services(credentials: c, dataDirectory: AppPaths.data)
-        _ = setOpenAtLogin(true)
+        // Enable Open at login on first sign-in only; respect an explicit user preference afterwards.
+        if !FileManager.default.fileExists(atPath: Self.loginPreferenceFile.path) {
+            _ = setOpenAtLogin(true)
+        }
         try? marker.ensure()
         #if os(Windows)
         updateTray()  // no longer "Sign in…"
@@ -141,8 +155,9 @@ import WinSDK
         return nil
     }
 
-    func signOut() {
-        CredentialStore.delete()
+    func signOut() throws {
+        signInAttempt = nil
+        try CredentialStore.delete()
         credentials = nil
         services = nil
         #if os(Windows)
@@ -150,8 +165,16 @@ import WinSDK
         #endif
     }
 
+    private static let loginPreferenceFile = AppPaths.data.appendingPathComponent("open-at-login-chosen")
+
     func setOpenAtLogin(_ on: Bool) -> Bool {
-        do { try LoginItem.set(on) } catch { Log.error("login item: \(error)") }
+        do {
+            try LoginItem.set(on)
+            try? FileManager.default.createDirectory(at: AppPaths.data, withIntermediateDirectories: true)
+            try? Data().write(to: Self.loginPreferenceFile)
+        } catch {
+            Log.error("login item: \(error)")
+        }
         return LoginItem.isEnabled
     }
 
@@ -172,6 +195,8 @@ import WinSDK
     /// Every way the app quits by choice runs this last. Steam keeps the port open until it restarts; it just won't open it again.
     /// On the main actor, so the connection's poll can't put the marker back before the process ends.
     func quitting(closePort: Bool = false) {
+        steam.stop()
+        if !closePort, Self.updateHandoverLock.withLock({ Self.handingOverToUpdate }) { return }
         guard closePort || !Self.keepDebugPort else { return }
         do { try marker.remove(); Log.info("removed Steam's debug switch") } catch { Log.error("debug switch: \(error)") }
     }
@@ -193,7 +218,7 @@ import WinSDK
 
     /// The Settings dialog asked first. Quits once the bridge reply has had time to reach Steam.
     func uninstall() {
-        removeEverything()
+        removeEverything(keepingSocketForReply: true)
         Task {
             try? await Task.sleep(for: .seconds(1))
             exit(0)
@@ -201,26 +226,27 @@ import WinSDK
     }
 
     /// Returns what couldn't be removed, for the menu's Uninstall… to show.
-    @discardableResult private func removeEverything() -> [String] {
+    @discardableResult private func removeEverything(keepingSocketForReply: Bool = false) -> [String] {
         var left: [String] = []
-        steam.stop()
+        signInAttempt = nil
+        steam.stop(keepingSocketForReply: keepingSocketForReply)
         do { try marker.remove() } catch {  // first: the log goes next
             Log.error("debug switch: \(error)")
             left.append("Steam's debug switch, the file .cef-enable-remote-debugging in Steam's folder")
         }
-        do {
-            try Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app), deleteCredentials: CredentialStore.delete,
-                                disableLogin: { try? LoginItem.set(false) })
-        } catch {
-            Log.error("uninstall: \(error)")
-        }
+        // Drain and silence the async log writer before deleting data/log files so pending writes don't recreate them.
+        Log.disableAndDrain()
+        try? Uninstaller.run(UninstallPaths(dataDir: AppPaths.data, log: AppPaths.log, app: AppPaths.app),
+                             deleteCredentials: {
+                                 do { try CredentialStore.delete() } catch { left.append("Saved sign-in") }
+                             }, disableLogin: { try? LoginItem.set(false) })
         // Looked up rather than caught: macOS also throws for a login item that was never on.
         if LoginItem.isEnabled { left.append("Open at login") }
         #if os(Linux)
         try? FileManager.default.removeItem(at: DesktopEntry.file)
         let files = [AppPaths.data, DesktopEntry.file]
         #else
-        let files = [AppPaths.data, AppPaths.app].compactMap { $0 }
+        let files = [AppPaths.data, AppPaths.log, AppPaths.app].compactMap { $0 }
         #endif
         left += files.map(\.path).filter(FileManager.default.fileExists)
         return left
@@ -261,7 +287,7 @@ import WinSDK
     #else
     /// Uninstall… in the menu bar or tray, which asked first. It works without Steam, where the Settings dialog can't be reached.
     func uninstallFromMenu() async {
-        await run("window.__sra?.dispose()")  // Steam's dialog does this itself; without a connection it fails at once
+        await run("window.__sra?.uninstall()")  // Steam's dialog does this itself; without a connection it fails at once
         let left = removeEverything()
         let list = "Delete these yourself:\n- \(left.joined(separator: "\n- "))"
         #if os(macOS)
@@ -287,12 +313,25 @@ import WinSDK
     func installUpdate() async -> String? {
         guard let update, !updating else { return "An update is already running." }
         updating = true
-        defer { updating = false }
+        #if os(Windows)
+        Tray.updating.withLock { $0 = true }
+        #endif
+        defer {
+            updating = false
+            #if os(Windows)
+            Tray.updating.withLock { $0 = false }
+            #endif
+        }
         // Read now: once the running program is renamed aside, its reported path can be the aside name.
         let executable = AppPaths.executable
         do {
             guard let layout = Updater.layout(executable: executable, app: AppPaths.app) else { throw UpdateFailure.notWritable }
-            try await Updater.install(layout: layout, check: AppModel.runs, relaunch: { AppModel.relaunch(layout, executable: executable) })
+            try await Updater.install(layout: layout, check: AppModel.runs, relaunch: {
+                Self.updateHandoverLock.withLock { Self.handingOverToUpdate = true }
+                let ok = AppModel.relaunch(layout, executable: executable)
+                if !ok { Self.updateHandoverLock.withLock { Self.handingOverToUpdate = false } }
+                return ok
+            })
             Log.info("updated to \(update.version)")
             #if os(macOS)
             // Linux's and Windows's new copies stop this one when they start; macOS has no such handover.
@@ -333,8 +372,9 @@ import WinSDK
         // Not Process: it hands the child every inheritable handle open here, and this child runs for good, holding them.
         var si = STARTUPINFOW(), pi = PROCESS_INFORMATION()
         si.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
-        let started = "\"\(executable)\"".withCString(encodedAs: UTF16.self) {
-            CreateProcessW(nil, UnsafeMutablePointer(mutating: $0), nil, nil, false, 0, nil, nil, &si, &pi)
+        var commandLine = Array("\"\(executable)\"".utf16) + [0]
+        let started = commandLine.withUnsafeMutableBufferPointer {
+            CreateProcessW(nil, $0.baseAddress, nil, nil, false, 0, nil, nil, &si, &pi)
         }
         if started { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
         return started
@@ -350,9 +390,14 @@ import WinSDK
         #if os(macOS)
         NSWorkspace.shared.open(url)
         #elseif os(Windows)
-        runProcess("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", url.absoluteString])
+        DispatchQueue.global(qos: .userInitiated).async {
+            runProcess("C:\\Windows\\System32\\rundll32.exe", ["url.dll,FileProtocolHandler", url.absoluteString])
+        }
         #else
-        runProcess("/usr/bin/env", ["xdg-open", url.absoluteString])
+        // Off the caller's actor: xdg-open can stay attached until the launched viewer/browser exits.
+        DispatchQueue.global(qos: .userInitiated).async {
+            runProcess("/usr/bin/env", ["xdg-open", url.absoluteString])
+        }
         #endif
     }
 
@@ -373,9 +418,11 @@ import WinSDK
         #else
         return await Task.detached {
             #if os(Windows)
+            // TopMost owner form keeps the picker in front of maximized Steam instead of spawning behind it.
+            let owner = "$f = New-Object System.Windows.Forms.Form -Property @{TopMost=$true; ShowInTaskbar=$false; WindowState='Minimized'}; $f.Show(); $f.Activate(); "
             let script = directory
-                ? "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
-                : "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"
+                ? "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.FolderBrowserDialog; try { if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath } } finally { $f.Dispose() }"
+                : "Add-Type -AssemblyName System.Windows.Forms; \(owner)$d = New-Object System.Windows.Forms.OpenFileDialog; try { if ($d.ShowDialog($f) -eq 'OK') { $d.FileName } } finally { $f.Dispose() }"
             // PowerShell pipes text in the system's old code page otherwise, which garbles names like Pokémon.
             let utf8 = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; "
             let out = runProcess("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-STA", "-Command", utf8 + script])

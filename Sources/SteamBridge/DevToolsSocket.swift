@@ -28,34 +28,51 @@ final class DevToolsSocket: @unchecked Sendable {
         Self.receive(task, maximumMessageSize, continuation, Pieces())
     }
 
-    /// Foundation on Linux hands a message over as it comes off the wire, a few KB at a time, each piece as if it were a whole one.
-    /// Every DevTools message is one JSON object in plain ASCII, so the pieces are joined until they parse.
-    private final class Pieces: @unchecked Sendable {  // only the receive in progress uses it
+    /// Foundation on Linux can deliver a WebSocket message as many small strings. Each DevTools
+    /// message is a single JSON object. Track its outer braces, skipping quoted text and escapes,
+    /// so an incomplete fragment ending in '}' doesn't re-parse the whole object from the start.
+    final class Pieces: @unchecked Sendable {  // only the receive in progress uses it
         private var bytes = Data()
+        private var depth = 0
+        private var quoted = false
+        private var escaped = false
 
-        /// The text so far, once it's a whole message or over the limit; nil while more is to come.
-        func add(_ piece: String, limit: Int) -> String? {
-            #if os(Linux)
+        enum Message: Equatable { case more, tooBig, complete(String) }
+
+        func add(_ piece: String, limit: Int) -> Message {
+            guard piece.utf8.count <= limit - bytes.count else { return .tooBig }
+            for byte in piece.utf8 {
+                if escaped { escaped = false; continue }
+                if byte == UInt8(ascii: "\"") { quoted.toggle() }
+                else if quoted { escaped = byte == UInt8(ascii: "\\") }
+                else if byte == UInt8(ascii: "{") { depth += 1 }
+                else if byte == UInt8(ascii: "}") { depth -= 1 }
+            }
+            if bytes.isEmpty && depth == 0 && !quoted { return .complete(piece) }
             bytes.append(contentsOf: piece.utf8)
-            guard bytes.count > limit || (bytes.last == UInt8(ascii: "}") && (try? JSONSerialization.jsonObject(with: bytes)) != nil) else { return nil }
+            guard depth == 0, !quoted else { return .more }
             defer { bytes = Data() }
-            return String(decoding: bytes, as: UTF8.self)
-            #else
-            return piece
-            #endif
+            return .complete(String(decoding: bytes, as: UTF8.self))
         }
     }
 
     private static func receive(_ task: URLSessionWebSocketTask, _ limit: Int, _ continuation: AsyncStream<String>.Continuation, _ pieces: Pieces) {
         task.receive { result in
             guard case .success(let message) = result else { return continuation.finish() }
-            if case .string(let piece) = message, let text = pieces.add(piece, limit: limit) {
-                // URLSession's maximumMessageSize isn't enforced on every macOS (28 delivers 200 KB past a 10 KB limit).
-                guard text.utf8.count <= limit else {
+            if case .string(let piece) = message {
+                #if os(Linux)
+                let part = pieces.add(piece, limit: limit)
+                #else
+                // URLSession's maximumMessageSize isn't enforced on every macOS version.
+                let part: Pieces.Message = piece.utf8.count <= limit ? .complete(piece) : .tooBig
+                #endif
+                switch part {
+                case .complete(let text): continuation.yield(text)
+                case .more: break
+                case .tooBig:
                     task.cancel(with: .messageTooBig, reason: nil)
                     return continuation.finish()
                 }
-                continuation.yield(text)
             }
             receive(task, limit, continuation, pieces)
         }
@@ -179,6 +196,7 @@ final class DevToolsSocket: @unchecked Sendable {
             switch type {
             case WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE:
                 // A message bigger than the buffer comes in fragments, the last one typed as the message.
+                guard Int(read) <= buffer.count else { break receiving }
                 message.append(contentsOf: buffer[..<Int(read)])
                 guard message.count <= maximumMessageSize else { break receiving }
                 if type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE {
@@ -191,41 +209,47 @@ final class DevToolsSocket: @unchecked Sendable {
                 continue  // binary: DevTools sends none
             }
         }
-        lock.lock()
-        if open { WinHttpCloseHandle(socket) }
-        open = false
-        lock.unlock()
+        closeSocket()
         WinHttpCloseHandle(connection)
         continuation.finish()
+    }
+
+    private func closeSocket() {
+        let shouldClose = lock.withLock {
+            guard open else { return false }
+            open = false
+            return true
+        }
+        if shouldClose { WinHttpCloseHandle(socket) }
     }
 
     func send(_ text: String, completion: @escaping @Sendable (Error?) -> Void) {
         sends.async { [self] in
             var bytes = Array(text.utf8)
             var error: Error? = SteamError.notConnected
-            lock.lock()
-            if open {
-                let code = bytes.withUnsafeMutableBytes { WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, $0.baseAddress, DWORD($0.count)) }
-                error = code == 0 ? nil : WinHTTPError(call: "WinHttpWebSocketSend", code: code)
+            // Never hold `lock` across blocking WinHttpWebSocketSend so an emergency close can always close the handle.
+            let isOpen = lock.withLock { open }
+            if isOpen {
+                if let count = DWORD(exactly: bytes.count) {
+                    let code = bytes.withUnsafeMutableBytes { WinHttpWebSocketSend(socket, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, $0.baseAddress, count) }
+                    error = code == 0 ? nil : WinHTTPError(call: "WinHttpWebSocketSend", code: code)
+                } else {
+                    error = WinHTTPError(call: "WinHttpWebSocketSend", code: DWORD(ERROR_INVALID_PARAMETER))
+                }
             }
-            lock.unlock()
             completion(error)
         }
     }
 
     /// Asks Steam to close; the receive loop ends with its answer. A Steam that's stuck never answers,
-    /// so after a while the handle is closed under the receive, which then returns at once.
+    /// so after a while the handle is closed under the receive (and any hung send) on a separate queue.
     func close() {
         sends.async { [self] in
-            lock.lock()
-            if open { _ = WinHttpWebSocketShutdown(socket, USHORT(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.rawValue), nil, 0) }
-            lock.unlock()
+            guard lock.withLock({ open }) else { return }
+            _ = WinHttpWebSocketShutdown(socket, USHORT(WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS.rawValue), nil, 0)
         }
-        sends.asyncAfter(deadline: .now() + 10) { [self] in
-            lock.lock()
-            if open { WinHttpCloseHandle(socket) }
-            open = false
-            lock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { [self] in
+            closeSocket()
         }
     }
 }

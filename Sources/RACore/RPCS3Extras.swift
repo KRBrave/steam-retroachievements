@@ -11,16 +11,11 @@ extension RPCS3Trophies {
         }
         let foreign = { (s: String) in s.unicodeScalars.contains { !$0.isASCII && $0.properties.isAlphabetic } }
         var out = panel
-        if out.state == "noSet", game.sets.isEmpty { out.message = "This PS3 game has no achievements." }
+        if out.state == .noSet, game.sets.isEmpty { out.message = "This PS3 game has no achievements." }
         for i in out.achievements.indices {
             let row = out.achievements[i]
             guard let key = row.localID, let text = english[key] else { continue }
-            if row.secretTitle != nil {
-                if foreign((row.secretTitle ?? "") + (row.secretDescription ?? "")) {
-                    out.achievements[i].secretTitle = text.name
-                    out.achievements[i].secretDescription = text.detail
-                }
-            } else if foreign(row.title + row.description) {
+            if foreign(row.title + row.description) {
                 out.achievements[i].title = text.name
                 out.achievements[i].description = text.detail
             }

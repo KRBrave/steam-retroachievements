@@ -42,9 +42,9 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
 
 @Test func translatesTrophyText() async throws {
     let translator = TrophyTranslator(file: nil) { _ in Data(#"[[["Game\n","x"],["Title\n","y"],["Text","z"]],null,"ja"]"#.utf8) }
-    var panel = PanelPayload(state: "matched")
+    var panel = PanelPayload(state: .matched)
     panel.achievements = [.init(id: 1, title: "題", description: "文", points: 0, badgeURL: "", unlocked: false, hardcore: false,
-                                unlockedText: nil, rarityText: nil, unlockedDay: nil, rarity: nil, unlockedAt: nil, missable: false)]
+                                rarityText: nil, unlockedDay: nil, rarity: nil, unlockedAt: nil, missable: false)]
     panel.game = .init(id: -1, title: "ゲーム", consoleName: "PlayStation 3", iconURL: "", raURL: "", details: [])
     let out = await translator.translate(panel)
     #expect(out.game?.title == "Game")
@@ -57,7 +57,7 @@ private func temp() -> URL { FileManager.default.temporaryDirectory.appendingPat
         if request.url?.host == "translate.googleapis.com" { throw URLError(.badServerResponse) }
         return Data(#"{"responseStatus":200,"responseData":{"translatedText":"Title"}}"#.utf8)
     }
-    var panel = PanelPayload(state: "matched")
+    var panel = PanelPayload(state: .matched)
     panel.game = .init(id: -1, title: "ゲーム", consoleName: "PlayStation 3", iconURL: "", raURL: "", details: [])
     let out = await translator.translate(panel)
     #expect(out.game?.title == "Title")

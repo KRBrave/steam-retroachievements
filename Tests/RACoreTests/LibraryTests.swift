@@ -193,7 +193,7 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     let ghost = ShortcutInfo(appid: 99, name: "SMB", exe: "", launchOptions: "", gameId: 1446, consoleId: 7)
     let params = try JSONEncoder().encode(["shortcut": ghost])
     let payload = try JSONDecoder().decode(PanelPayload.self, from: try await handler.handle(method: "getPanel", params: params))
-    #expect(payload.state == "matched" && payload.game?.id == 1446 && payload.notice == nil && payload.achievements.count == 1)
+    #expect(payload.state == .matched && payload.game?.id == 1446 && payload.notice == nil && payload.achievements.count == 1)
 
     for _ in 0..<50 where pushed.items.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     #expect(pushed.items.first?.contains(#""appid":99"#) == true)
@@ -328,6 +328,7 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     #expect(first["hero"] as? String == "\(sgdbCDN)/hero.png")
     #expect(first["logo"] as? String == "\(sgdbCDN)/logo.png")
     #expect(!fake.urls.contains { $0.host == "cdn2.steamgriddb.com" })
+    #expect(!fake.urls.contains { $0.path.contains("/icons/") })
 
     let count = fake.urls.count
     _ = try await handler.handle(method: "artworkURLs", params: Data(#"{"gameId":77,"title":"Chrono Trigger"}"#.utf8))
@@ -364,6 +365,15 @@ private func recentJSON(_ rows: [[String: Any]]) throws -> Data {
     let firstCount = uncached.urls.count
     _ = try await noCacheHandler.handle(method: "artworkURLs", params: Data(#"{"gameId":55,"title":"Chrono Trigger"}"#.utf8))
     #expect(uncached.urls.count == firstCount * 2)
+}
+
+/// Steam freezes for a moment each time it unpacks a huge logo, and nothing can shrink one that comes straight from the web.
+@Test func hugeLogosOfGamesNotInstalledUseTheirThumbnail() async throws {
+    for (width, height, name) in [(6406, 5101, "small"), (4139, 2112, "logo")] {
+        let logo = sgdbReply(#"{"url":"\#(sgdbCDN)/logo.png","thumb":"\#(sgdbCDN)/small.png","width":\#(width),"height":\#(height)}"#)
+        let artwork = SteamGridDB(key: "SECRET", transport: sgdbTransport(override: ["/logos/": logo]))
+        #expect(try await artwork.artURLs(title: "Chrono Trigger").logo == "\(sgdbCDN)/\(name).png")
+    }
 }
 
 private func libraryIds(played: [[String: Any]], shortcuts: [ShortcutInfo]) async throws -> Set<Int> {

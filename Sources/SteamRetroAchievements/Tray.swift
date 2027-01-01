@@ -19,6 +19,7 @@ enum Tray {
     static let uninstallCommand = 8
     static let steam = Mutex(SteamState.steamNotRunning)
     static let update = Mutex<(version: String, page: URL)?>(nil)
+    static let updating = Mutex(false)
 
     static func start() {
         Thread.detachNewThread { run() }
@@ -52,12 +53,12 @@ enum Tray {
             RegisterClassW(&wc)
             // A hidden top-level window, never shown: it receives the icon's clicks and the TaskbarCreated broadcast, which
             // a message-only window never gets. At login the taskbar is often not up yet, so the first NIM_ADD fails and that broadcast re-adds it.
-            let hwnd = CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0, nil, nil, instance, nil)
+            guard let hwnd = CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0, nil, nil, instance, nil) else { return }
 
             addIcon(hwnd)
 
             var msg = MSG()
-            while GetMessageW(&msg, nil, 0, 0) {  // Swift imports BOOL as a Bool, so -1 (error) also continues
+            while IsWindow(hwnd), GetMessageW(&msg, nil, 0, 0) {  // Swift imports BOOL as a Bool, so -1 (error) also continues
                 TranslateMessage(&msg)
                 DispatchMessageW(&msg)
             }
@@ -77,7 +78,7 @@ enum Tray {
     }
 
     /// Explorer broadcasts this when it restarts (or crashes), after which every notification-area icon is gone.
-    private static var taskbarCreated: UINT { "TaskbarCreated".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) } }
+    private static let taskbarCreated: UINT = "TaskbarCreated".withCString(encodedAs: UTF16.self) { RegisterWindowMessageW($0) }
 
     private static func notifyData(_ hwnd: HWND?) -> NOTIFYICONDATAW {
         var nid = NOTIFYICONDATAW()
@@ -134,7 +135,8 @@ enum Tray {
     }
 
     static var programFolder: String {
-        URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent().withUnsafeFileSystemRepresentation { String(cString: $0!) }
+        let url = URL(fileURLWithPath: AppPaths.executable).deletingLastPathComponent()
+        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
     }
 
     private static func confirmUninstall(_ hwnd: HWND?) -> Bool {
@@ -166,7 +168,10 @@ enum Tray {
         }
         if !items.isEmpty { _ = AppendMenuW(menu, UINT(MF_SEPARATOR), 0, nil) }
         if let version = update.withLock({ $0?.version }) {
-            "Update Now (\(version))".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(installCommand), $0) }
+            let busy = updating.withLock { $0 }
+            let label = busy ? "Updating…" : "Update Now (\(version))"
+            let flags = UINT(MF_STRING | (busy ? MF_GRAYED : 0))
+            label.withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, flags, UINT_PTR(installCommand), $0) }
             "Update available: \(version)".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(updateCommand), $0) }
         }
         "Uninstall…".withCString(encodedAs: UTF16.self) { _ = AppendMenuW(menu, UINT(MF_STRING), UINT_PTR(uninstallCommand), $0) }

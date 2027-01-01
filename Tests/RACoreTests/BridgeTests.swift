@@ -43,7 +43,7 @@ struct EchoHandler: BridgeHandling {
     let params = try JSONEncoder().encode(["shortcut": smb()])
     let result = try await handler.handle(method: "getPanel", params: params)
     let payload = try JSONDecoder().decode(PanelPayload.self, from: result)
-    #expect(payload.state == "matched")
+    #expect(payload.state == .matched)
     #expect(payload.updatedText?.hasPrefix("Last updated") == true)
 }
 
@@ -124,7 +124,7 @@ struct EchoHandler: BridgeHandling {
     touch(root, "snes/a.sfc")
     touch(root, "snes/b.sfc")
     let inst = installed(cores: ["snes9x"])
-    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { inst }, hasher: PathHasher(byFile: [:]))
+    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { inst }, hasher: PathHasher(byFile: [:]), home: tempDir().path)
     let existing = root.appendingPathComponent("snes/b.sfc").resolvingSymlinksInPath().path
     let params = #"{"folder":"\#(root.path)","consoleOverrides":{},"emulatorOverrides":{},"shortcuts":[{"exe":"/A/RetroArch","launchOptions":"\"\#(existing)\""}]}"#
     let result = try JSONSerialization.jsonObject(with: try await handler.handle(method: "scanGames", params: Data(params.utf8))) as? [String: Any]
@@ -139,7 +139,7 @@ struct EchoHandler: BridgeHandling {
 @Test func scanGamesListsShortcutsWithTheirSteamIds() async throws {
     let root = tempDir()
     touch(root, "snes/b.sfc")
-    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { installed(cores: ["snes9x"]) }, hasher: PathHasher(byFile: [:]))
+    let handler = BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { installed(cores: ["snes9x"]) }, hasher: PathHasher(byFile: [:]), home: tempDir().path)
     let params = #"{"folder":"\#(root.path)","consoleOverrides":{},"emulatorOverrides":{},"shortcuts":["# +
         #"{"appid":5,"name":"My Game","exe":"/A/RetroArch","launchOptions":"\"\#(root.path)/snes/b.sfc\""},"# +
         #"{"appid":6,"name":"Elsewhere","exe":"/A/RetroArch","launchOptions":"-L /c/snes9x_libretro.so \"/other/snes/c.sfc\""},"# +
@@ -153,7 +153,7 @@ struct EchoHandler: BridgeHandling {
 
 private func folderBridge(file: URL) -> BridgeHandler {
     BridgeHandler(services: { nil }, actions: BridgeActions(), push: { _ in }, installed: { installed(cores: ["snes9x"]) },
-                  hasher: PathHasher(byFile: [:]), folderFile: file)
+                  hasher: PathHasher(byFile: [:]), folderFile: file, home: tempDir().path)
 }
 
 private func call(_ h: BridgeHandler, _ method: String, _ params: String) async throws -> [String: Any] {
@@ -170,7 +170,7 @@ private let scanRest = #""consoleOverrides":{},"emulatorOverrides":{},"shortcuts
     let file = tempDir().appendingPathComponent("rom-folder.txt")
     let handler = folderBridge(file: file)
     for path in [a.path, gone, b.path] { _ = try await call(handler, "addRomFolder", #"{"path":"\#(path)"}"#) }
-    #expect(try JSONDecoder().decode([String].self, from: Data(contentsOf: file)) == [Scanner.defaultFolder().path, a.path, b.path])  // joins the default; the missing one was refused as new
+    #expect(try JSONDecoder().decode([String].self, from: Data(contentsOf: file)) == [Scanner.defaultFolder(home: URL(fileURLWithPath: handler.home)).path, a.path, b.path])  // joins the default; the missing one was refused as new
     try #"["\#(a.path)","\#(gone)","\#(b.path)"]"#.write(to: file, atomically: true, encoding: .utf8)
     let r = try await call(handler, "scanGames", "{\(scanRest)}")
     #expect((r["folders"] as? [[String: Any]])?.map { $0["missing"] as? Bool } == [false, true, false])
@@ -206,11 +206,11 @@ private let scanRest = #""consoleOverrides":{},"emulatorOverrides":{},"shortcuts
     let root = tempDir()
     let handler = folderBridge(file: tempDir().appendingPathComponent("rom-folder.txt"))
     _ = try await call(handler, "addRomFolder", #"{"path":"\#(root.path)"}"#)
-    #expect((try await call(handler, "scanGames", "{\(scanRest)}")["folders"] as? [[String: Any]])?.map { $0["path"] as? String } == [Scanner.defaultFolder().path, root.path])
-    _ = try await handler.handle(method: "removeRomFolder", params: Data(#"{"path":"\#(Scanner.defaultFolder().path)"}"#.utf8))
+    #expect((try await call(handler, "scanGames", "{\(scanRest)}")["folders"] as? [[String: Any]])?.map { $0["path"] as? String } == [Scanner.defaultFolder(home: URL(fileURLWithPath: handler.home)).path, root.path])
+    _ = try await handler.handle(method: "removeRomFolder", params: Data(#"{"path":"\#(Scanner.defaultFolder(home: URL(fileURLWithPath: handler.home)).path)"}"#.utf8))
     _ = try await handler.handle(method: "removeRomFolder", params: Data(#"{"path":"\#(root.path)"}"#.utf8))
     let folders = try await call(handler, "scanGames", "{\(scanRest)}")["folders"] as? [[String: Any]]
-    #expect(folders?.map { $0["path"] as? String } == [Scanner.defaultFolder().path])
+    #expect(folders?.map { $0["path"] as? String } == [Scanner.defaultFolder(home: URL(fileURLWithPath: handler.home)).path])
 }
 
 @Test func subsetsComeAlongAsOwnPanels() async throws {
@@ -248,4 +248,56 @@ private let scanRest = #""consoleOverrides":{},"emulatorOverrides":{},"shortcuts
     #expect(String(decoding: result, as: UTF8.self)
         == #"[{"date":\#(Int(since) + 30),"description":"Get 100","id":9,"image":"https:\/\/media.retroachievements.org\/Badge\/250336.png","title":"Coins"}]"#)
     #expect(transport.urls[0].query?.contains("m=10&u=Max%20Milyin") == true)
+}
+
+@Test func rejectsNonObjectBridgeParameters() async {
+    let router = BridgeRouter(handler: EchoHandler())
+    for value in ["null", "true", "7", #""text""#, "[]"] {
+        #expect(await router.respond(to: #"{"id":1,"method":"x","params":\#(value)}"#) == nil)
+    }
+    #expect(await router.respond(to: #"{"id":2,"method":"x"}"#) == #"window.__sra.receive({"id":2,"result":{}})"#)
+}
+
+@Test func signOutDoesNotReportSuccessIfSignInCouldNotBeRemoved() async {
+    let h = BridgeHandler(services: { nil }, actions: BridgeActions(signOut: { throw CocoaError(.fileWriteNoPermission) }), push: { _ in })
+    let answer = await BridgeRouter(handler: h).respond(to: #"{"id":2,"method":"signOut"}"#)
+    #expect(answer?.contains("\"error\"") == true)
+}
+
+@Test func folderValidationAndWriteFailureAreReported() async throws {
+    let root = tempDir()
+    touch(root, "not-a-directory")
+    let handler = folderBridge(file: root.appendingPathComponent("not-a-directory/folders.json"))
+    for path in ["", "   ", root.path] {
+        let result = try await call(handler, "addRomFolder", #"{"path":"\#(path)"}"#)
+        #expect(result["error"] as? String != nil)
+    }
+    await #expect(throws: (any Error).self) {
+        _ = try await handler.handle(method: "removeRomFolder", params: Data(#"{"path":"\#(root.path)"}"#.utf8))
+    }
+}
+
+@Test func olderGamesKeepPlaytimeAndLibraryReusesTheSync() async throws {
+    let dir = tempDir()
+    var game = progress([])
+    game.userTotalPlaytime = 121
+    let data = try RADate.encoder.encode(game)
+    let transport = FakeTransport { url in
+        if url.path.hasSuffix("UserProgress.php") { return (data, 200) }
+        guard url.path.hasSuffix("RecentlyPlayedGames.php"),
+              let offset = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "o" })?.value.flatMap(Int.init) else { return (Data(), 500) }
+        if offset == 500 { return (Data(#"[{"GameID":1446,"LastPlayed":"2024-02-29 15:05:00"}]"#.utf8), 200) }
+        return (try! JSONEncoder().encode((1...50).map { ["GameID": offset + $0] }), 200)
+    }
+    let services = Services(credentials: creds, dataDirectory: dir, transport: transport)
+    services.ra.cache.put("gamelist-7", [smbEntry])
+    let bridge = BridgeHandler(services: { services }, actions: BridgeActions(), push: { _ in })
+    let params = try JSONEncoder().encode(["shortcuts": [smb()]])
+    let times = try await bridge.handle(method: "playtimes", params: params)
+    let first = try #require((JSONSerialization.jsonObject(with: times) as? [[String: Int]])?.first)
+    #expect(first["minutes"] == 3)
+    let date = try #require(RADate.parse("2024-02-29 15:05:00"))
+    #expect(first["lastPlayed"] == Int(date.timeIntervalSince1970))
+    _ = try await bridge.handle(method: "library", params: params)
+    #expect(transport.urls.filter { $0.path.hasSuffix("RecentlyPlayedGames.php") }.count == 11)
 }

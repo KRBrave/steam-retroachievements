@@ -35,12 +35,15 @@ jobs:
         shell: pwsh
         run: swift test
 
+      - name: Test Steam UI
+        shell: pwsh
+        run: node --test Tests/SteamUI/inject.test.mjs
+
       - name: Embed SteamGridDB key
         shell: bash
         env:
           STEAMGRIDDB_API_KEY: ${{ secrets.STEAMGRIDDB_API_KEY }}
-        run: |
-          if [ -n "$STEAMGRIDDB_API_KEY" ]; then bash scripts/embed-sgdb-key.sh; else echo "::warning::No STEAMGRIDDB_API_KEY secret, so artwork download is off"; fi
+        run: bash scripts/embed-sgdb-key.sh
 
       - name: Build
         shell: pwsh

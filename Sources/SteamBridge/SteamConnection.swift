@@ -12,6 +12,29 @@ import WinSDK
 public struct CDPTarget: Decodable, Equatable, Sendable {
     public let id, title, type: String
     public let webSocketDebuggerUrl: String?
+    public let url: String?
+
+    public init(id: String, title: String, type: String, webSocketDebuggerUrl: String?, url: String? = nil) {
+        self.id = id; self.title = title; self.type = type
+        self.webSocketDebuggerUrl = webSocketDebuggerUrl; self.url = url
+    }
+
+    /// A different process can answer Steam's port. Never follow its debugger address off this machine.
+    var localSocket: URL? {
+        guard let webSocketDebuggerUrl, let url = URL(string: webSocketDebuggerUrl),
+              url.scheme == "ws", url.host == "127.0.0.1" || url.host == "localhost" || url.host == "::1" || url.host == "[::1]",
+              url.port == SteamConnection.listURL.port, url.user == nil, url.password == nil,
+              url.path.hasPrefix("/devtools/page/") else { return nil }
+        return url
+    }
+
+    /// Whether this target belongs to Steam's own CEF instance (including its login / Steam Guard window before SharedJSContext exists).
+    var isSteamTarget: Bool {
+        if title == "SharedJSContext" || title == "Steam" || title.lowercased().contains("sign in to steam") { return true }
+        guard let url else { return false }
+        return url.hasPrefix("https://steamloopback.host") || url.hasPrefix("https://login.steampowered.com")
+            || url.hasPrefix("https://store.steampowered.com") || url.hasPrefix("https://steamcommunity.com")
+    }
 }
 
 public enum SteamState: Equatable, Sendable {
@@ -22,7 +45,7 @@ public enum SteamState: Equatable, Sendable {
     case portTaken
 }
 
-public enum SteamError: Error { case notConnected, timedOut, evaluation(String) }
+public enum SteamError: Error { case notConnected, timedOut, portTaken, evaluation(String) }
 
 /// CDP results are plain JSON objects; they never leave the main actor.
 struct JSONBox: @unchecked Sendable { let value: [String: Any] }
@@ -44,13 +67,32 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     public var onStateChange: ((SteamState) -> Void)?
     public var onError: ((String) -> Void)?
 
+    /// Serializes detached `marker.ensure()` calls against `stop()` so quitting/uninstalling can never race and recreate the debug marker.
+    private final class MarkerGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+
+        func setStopped(_ value: Bool) { lock.withLock { stopped = value } }
+
+        func ensure(_ marker: DebugMarker) -> String? {
+            lock.withLock {
+                guard !stopped else { return nil }
+                do { try marker.ensure(); return nil }
+                catch { return "\(error)" }
+            }
+        }
+    }
+
     let marker: DebugMarker
+    private let markerGate = MarkerGate()
     let script: () -> String
     let onBinding: @Sendable (String) async -> String?
     private var socket: DevToolsSocket?
     private var nextId = 1
     private var pending: [Int: CheckedContinuation<JSONBox, Error>] = [:]
     private var poller: Task<Void, Never>?
+    private var probe: Task<Void, Never>?
+    private var context = 0
     private var reinject: Task<Void, Never>?
     private var healthCheck: Task<Void, Never>?
     /// When this app first saw Steam running: the launch time where the OS doesn't report one.
@@ -60,17 +102,35 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         self.marker = marker; self.script = script; self.onBinding = onBinding
     }
 
+    deinit {
+        poller?.cancel()
+        probe?.cancel()
+        reinject?.cancel()
+        healthCheck?.cancel()
+        socket?.close()
+        for (_, c) in pending { c.resume(throwing: SteamError.notConnected) }
+    }
+
     public func start() {
+        guard poller?.isCancelled != false else { return }
+        markerGate.setStopped(false)
         poller = Task { [weak self] in
-            while !Task.isCancelled {
+            while !Task.isCancelled, self != nil {
                 self?.tick()
                 try? await Task.sleep(for: .seconds(3))
             }
         }
     }
 
-    /// Before uninstalling: a poll must not put the marker back.
-    public func stop() { poller?.cancel() }
+    /// Uninstalling from inside Steam needs the current socket just long enough to deliver its reply.
+    public func stop(keepingSocketForReply: Bool = false) {
+        markerGate.setStopped(true)
+        poller?.cancel()
+        probe?.cancel()
+        reinject?.cancel()
+        healthCheck?.cancel()
+        if !keepingSocketForReply { disconnect() }
+    }
 
     /// Evaluates JS in SharedJSContext and returns its value (promises awaited).
     public func evaluate(_ js: String) async throws -> Any? {
@@ -95,12 +155,26 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).first?.activate()
     }
     #elseif os(Windows)
-    /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; the steam: link then starts it again.
+    /// Not run yet (written on a Mac). A second steam.exe hands `-shutdown` to the running one; restarts steam.exe directly (with steam:// fallback).
     public func restartSteam() async {
-        let steam = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe").withUnsafeFileSystemRepresentation { String(cString: $0!) }
+        let exeURL = DebugMarker.defaultDirectories[0].appendingPathComponent("steam.exe")
+        let steam = exeURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? exeURL.path
         await Task.detached { _ = runProcess(steam, ["-shutdown"]) }.value
         for _ in 0..<60 where Self.steamProcess().running { try? await Task.sleep(for: .milliseconds(500)) }
         guard !Self.steamProcess().running else { return }
+        if FileManager.default.fileExists(atPath: steam) {
+            let started = await Task.detached { () -> Bool in
+                var si = STARTUPINFOW(), pi = PROCESS_INFORMATION()
+                si.cb = DWORD(MemoryLayout<STARTUPINFOW>.size)
+                var commandLine = Array("\"\(steam)\"".utf16) + [0]
+                let ok = commandLine.withUnsafeMutableBufferPointer {
+                    CreateProcessW(nil, $0.baseAddress, nil, nil, false, 0, nil, nil, &si, &pi)
+                }
+                if ok { CloseHandle(pi.hProcess); CloseHandle(pi.hThread) }
+                return ok
+            }.value
+            if started { return }
+        }
         await openSteam("main")
     }
 
@@ -111,7 +185,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     #endif
 
     public nonisolated static func sharedJSContext(in targets: [CDPTarget]) -> CDPTarget? {
-        targets.first { $0.title == "SharedJSContext" && $0.webSocketDebuggerUrl != nil }
+        targets.first { $0.type == "page" && $0.title == "SharedJSContext" && $0.localSocket != nil }
     }
 
     /// Steam reads the marker only at launch, so a Steam started before the marker (or one that never opens the port) needs a restart.
@@ -128,43 +202,71 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
 
     // MARK: - Polling
 
-    private var ticking = false
     private var ticksSinceCheck = 0
     private var lastMarkerError: String?
 
     private func tick() {
-        guard !ticking, poller?.isCancelled != true else { return }  // stopped: a connection that ends now must not put the marker back
+        guard probe == nil, poller?.isCancelled == false else { return }  // stopped: a connection that ends now must not put the marker back
         guard state != .connected else {
             ticksSinceCheck += 1
             if ticksSinceCheck >= Self.healthInterval { ticksSinceCheck = 0; checkHealth() }
             return
         }
-        ticking = true
-        Task {
-            defer { ticking = false }
-            do { try marker.ensure() } catch where "\(error)" != lastMarkerError {
-                lastMarkerError = "\(error)"
-                onError?("Couldn't write Steam's debug switch: \(error)")
-            } catch {}
-            let (running, launched) = Self.steamProcess()
+        probe = Task {
+            defer { probe = nil }
+            guard !Task.isCancelled else { return }
+            let marker = self.marker, gate = self.markerGate
+            let (markerError, running, launched, markerCreated) = await Task.detached(priority: .utility) { () -> (String?, Bool, Date?, Date?) in
+                let err = gate.ensure(marker)
+                let (running, launched) = Self.steamProcess()
+                return (err, running, launched, marker.createdAt)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let markerError, markerError != lastMarkerError {
+                lastMarkerError = markerError
+                onError?("Couldn't write Steam's debug switch: \(markerError)")
+            }
             steamSeen = running ? steamSeen ?? Date() : nil
             let fetched = await Self.fetchTargets()
+            guard !Task.isCancelled else { return }
             let targets = try? fetched.get()
-            // Not Steam's list of pages, or for a minute one without Steam's own: another program has the port.
-            let taken = if case .failure(let error) = fetched { error is DecodingError } else {
-                targets.map { !$0.isEmpty && Self.sharedJSContext(in: $0) == nil } == true && (launched ?? steamSeen).map { Date().timeIntervalSince($0) > 60 } == true
-            }
+            // Not Steam's list of pages, or for a minute one with no Steam target at all: another program has the port.
+            // Sitting on Steam's login / 2FA window still exposes Steam targets (steamloopback.host / Sign in to Steam), so don't flag that as portTaken.
+            let taken = Self.isPortTaken(fetched: fetched, launched: launched ?? steamSeen, now: Date())
             if running, case .failure(let error) = fetched, "\(error)" != lastPortError {
                 lastPortError = "\(error)"
                 onError?("Steam's port check failed: \(error)")
             }
-            let next = Self.decide(steamRunning: running, steamLaunched: launched ?? steamSeen, markerCreated: marker.createdAt,
-                                   portAnswered: targets != nil && !taken, portTaken: taken, now: Date())
+            let answered = Self.portAnsweredBySteam(running: running, targets: targets, portTaken: taken)
+            let next = Self.decide(steamRunning: running, steamLaunched: launched ?? steamSeen, markerCreated: markerCreated,
+                                   portAnswered: answered, portTaken: taken, now: Date())
             state = next
             if next == .connecting, let target = targets.flatMap(Self.sharedJSContext(in:)),
-               let ws = target.webSocketDebuggerUrl.flatMap(URL.init(string:)) {
+               let ws = target.localSocket {
                 await connect(ws)
             }
+        }
+    }
+
+    /// When Steam isn't detected as running (e.g. a sandboxed Flatpak), only trust port 8080 if it actually exposes a Steam target,
+    /// so an unrelated Chromium/Electron DevTools server doesn't leave the app stuck in `.connecting` while Steam is closed.
+    public nonisolated static func portAnsweredBySteam(running: Bool, targets: [CDPTarget]?, portTaken: Bool) -> Bool {
+        guard let targets, !portTaken else { return false }
+        if running { return true }
+        return sharedJSContext(in: targets) != nil || targets.contains(where: \.isSteamTarget)
+    }
+
+    /// Whether port 8080 is answered by something other than Steam.
+    public nonisolated static func isPortTaken(fetched: Result<[CDPTarget], Error>, launched: Date?, now: Date) -> Bool {
+        switch fetched {
+        case .failure(let error):
+            if error is DecodingError { return true }
+            if case SteamError.portTaken = error { return true }
+            return false
+        case .success(let targets):
+            guard !targets.isEmpty else { return false }
+            if sharedJSContext(in: targets) != nil || targets.contains(where: \.isSteamTarget) { return false }
+            return launched.map { now.timeIntervalSince($0) > 60 } ?? false
         }
     }
 
@@ -178,8 +280,10 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         #else
         let pids = (try? FileManager.default.contentsOfDirectory(atPath: "/proc")) ?? []
         let running = pids.contains { pid in
-            pid.allSatisfy(\.isNumber) && (try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8))?
-                .trimmingCharacters(in: .whitespacesAndNewlines) == "steam"
+            guard pid.allSatisfy(\.isNumber),
+                  let comm = try? String(contentsOfFile: "/proc/\(pid)/comm", encoding: .utf8)
+                    .trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+            return comm == "steam" || comm == "steamwebhelper"
         }
         return (running, nil)
         #endif
@@ -227,7 +331,10 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         var req = URLRequest(url: listURL, timeoutInterval: 2)
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, _) = try await probeSession.data(for: req)
+            let (data, response) = try await probeSession.data(for: req)
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                return .failure(SteamError.portTaken)
+            }
             return .success(try JSONDecoder().decode([CDPTarget].self, from: data))
         } catch {
             return .failure(error)
@@ -240,13 +347,16 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     private func connect(_ url: URL) async {
         do {
             let ws = try await DevToolsSocket.open(url, maximumMessageSize: 64 * 1024 * 1024)
+            guard !Task.isCancelled else { ws.close(); return }
             socket = ws
             receiveLoop(ws)
             _ = try await call("Runtime.enable", [:])
             _ = try await call("Runtime.addBinding", ["name": "__sra_send"])
             try await inject()
+            guard !Task.isCancelled, socket === ws else { return }
             state = .connected
         } catch {
+            guard !Task.isCancelled else { return }
             onError?("inject failed: \(error)")
             disconnect()
         }
@@ -328,6 +438,7 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
     }
 
     private func disconnect() {
+        context += 1
         reinject?.cancel()
         reinject = nil
         healthCheck?.cancel()
@@ -346,18 +457,23 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         let id = nextId
         nextId += 1
         let data = try JSONSerialization.data(withJSONObject: ["id": id, "method": method, "params": params])
-        return try await withCheckedThrowingContinuation { (c: CheckedContinuation<JSONBox, Error>) in
-            pending[id] = c
-            // A reply that never comes would leave this call, and the polling that waits on it, stuck for good.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(Self.callTimeout))
-                self?.pending.removeValue(forKey: id)?.resume(throwing: SteamError.timedOut)
-            }
-            socket.send(String(decoding: data, as: UTF8.self)) { [weak self] error in
-                guard let error else { return }
-                Task { @MainActor in self?.pending.removeValue(forKey: id)?.resume(throwing: error) }
-            }
-        }.value
+        // Cancel the timeout as soon as the reply arrives. A scan can make hundreds of calls in a few seconds.
+        let timeout = Task { @MainActor [weak self] in
+            try await Task.sleep(for: .seconds(Self.callTimeout))
+            self?.pending.removeValue(forKey: id)?.resume(throwing: SteamError.timedOut)
+        }
+        defer { timeout.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<JSONBox, Error>) in
+                pending[id] = c
+                socket.send(String(decoding: data, as: UTF8.self)) { [weak self] error in
+                    guard let error else { return }
+                    Task { @MainActor in self?.pending.removeValue(forKey: id)?.resume(throwing: error) }
+                }
+            }.value
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.pending.removeValue(forKey: id)?.resume(throwing: CancellationError()) }
+        }
     }
 
     private func receiveLoop(_ ws: DevToolsSocket) {
@@ -383,14 +499,17 @@ struct JSONBox: @unchecked Sendable { let value: [String: Any] }
         } else if msg["method"] as? String == "Runtime.bindingCalled",
                   let params = msg["params"] as? [String: Any], params["name"] as? String == "__sra_send",
                   let payload = params["payload"] as? String {
-            let onBinding = onBinding
+            guard poller?.isCancelled == false else { return }
+            let source = context
             Task {
-                if let reply = await onBinding(payload) { _ = try? await self.evaluate(reply) }
+                guard source == context, poller?.isCancelled == false else { return }
+                if let reply = await onBinding(payload), source == context { _ = try? await evaluate(reply) }
             }
         } else if msg["method"] as? String == "Runtime.executionContextsCleared" {
             // SharedJSContext reloaded (e.g. Steam's web helper restarted): re-inject once its UI is back,
             // or reconnect from scratch so the next tick retries. Before the first inject, `connect` is still waiting for the UI itself.
-            if state == .connected { injectAgain() }
+            context += 1
+            if state == .connected, poller?.isCancelled == false { injectAgain() }
         }
     }
 }

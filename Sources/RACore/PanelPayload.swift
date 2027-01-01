@@ -1,18 +1,39 @@
 import Foundation
 
+/// Identifies a non-RetroAchievements achievement source (RPCS3, RecompLauncher, or a community integration).
+/// Extensible `RawRepresentable` so future community packages can add new IDs without breaking JSON decoding.
+public struct PanelProvider: RawRepresentable, Codable, Hashable, Sendable, ExpressibleByStringLiteral {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.rawValue = value }
+    public init(from decoder: any Decoder) throws {
+        self.rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public static let rpcs3: Self = "rpcs3"
+    public static let recomp: Self = "recomp"
+    public static let saga: Self = "saga"
+}
+
 /// What `steam/inject.js` draws. Field names are the contract with the script.
 public struct PanelPayload: Codable, Equatable, Sendable {
-    public var provider: String?
-    public var state: String  // "signedOut" | "hidden" | "notMatched" | "matched" | "noSet" | "error"
+    public enum State: String, Codable, Equatable, Sendable {
+        case signedOut, hidden, notMatched, matched, noSet, error
+    }
+
+    public var provider: PanelProvider?
+    public var state: State
     public var message: String?
     public var notice: String?
     public var consoleId: Int?
     public var game: Game?
-    /// For trophy games: offers "Translate to English", and says how it went.
-    public var canTranslate: Bool?
-    public var translationNote: String?
     public var summary: Summary?
     public var achievements: [Row] = []
+    public var boards: [Board]? = nil
     public var updatedText: String?
     /// One full panel per subset of the game, for the clickable subset icons; each opens like the game's own achievements view.
     public var subsets: [PanelPayload] = []
@@ -37,7 +58,24 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public init(label: String, value: String) { self.label = label; self.value = value }
     }
     public struct Summary: Codable, Equatable, Sendable { public var text, pointsText: String; public var hardcoreText, awardText: String?; public var percent: Int }
+    public struct Board: Codable, Equatable, Sendable {
+        public var id, title, description, kind: String
+        public var lowerIsBetter: Bool
+        public var score: String?
+        public var ranked: Bool?
+        public var at: Int?
+        public var day: String?
+        public init(id: String, title: String, description: String, kind: String, lowerIsBetter: Bool,
+                    score: String? = nil, ranked: Bool? = nil, at: Int? = nil, day: String? = nil) {
+            self.id = id; self.title = title; self.description = description; self.kind = kind
+            self.lowerIsBetter = lowerIsBetter; self.score = score; self.ranked = ranked; self.at = at; self.day = day
+        }
+    }
     public struct Row: Codable, Equatable, Sendable {
+        public struct Progress: Codable, Equatable, Sendable {
+            public var value, target: Int
+            public init(value: Int, target: Int) { self.value = value; self.target = target }
+        }
         public var id: Int?
         public var localID: String?
         public var title, description: String
@@ -45,7 +83,7 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var points: Int?
         public var badgeURL: String
         public var unlocked, hardcore: Bool
-        public var unlockedText, rarityText: String?
+        public var rarityText: String?
         /// The unlock's day ("August 31", with the year when it isn't this one), for Big Picture's activity feed.
         public var unlockedDay: String?
         /// Percent of players who have it, for sorting the Global Achievements tab.
@@ -54,11 +92,19 @@ public struct PanelPayload: Codable, Equatable, Sendable {
         public var unlockedAt: Int?
         /// Can be permanently missed and is still locked.
         public var missable: Bool
-        /// The real text of a masked hidden trophy, shown on request.
-        public var secretTitle: String? = nil, secretDescription: String? = nil
+        /// Built-in icon name for local sources that ship their own icons (e.g. "trophy", "trophy:blue").
+        public var icon: String? = nil
+        /// Progress toward a locked RecompLauncher achievement when target > 1.
+        public var progress: Progress? = nil
+        /// A secret PS3 trophy that is still locked: the page masks its details, as Steam does a hidden achievement's.
+        public var hidden: Bool? = nil
     }
 
-    init(state: String, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
+    /// For trophy games: offers "Translate to English", and says how it went.
+    public var canTranslate: Bool?
+    public var translationNote: String?
+
+    init(state: State, message: String? = nil, notice: String? = nil, consoleId: Int? = nil) {
         self.state = state; self.message = message; self.notice = notice; self.consoleId = consoleId
     }
 }
@@ -69,7 +115,7 @@ public enum PanelBuilder {
 
     public static func matched(_ p: RAGameProgress, verification: Verification, emulatorName: String, stale: Bool, savedAt: Date?,
                                timeZone: TimeZone = .current, locale: Locale = .current) -> PanelPayload {
-        var out = PanelPayload(state: p.achievements.isEmpty ? "noSet" : "matched",
+        var out = PanelPayload(state: p.achievements.isEmpty ? .noSet : .matched,
                                notice: notice(verification, emulatorName: emulatorName), consoleId: p.consoleId)
         if p.achievements.isEmpty { out.message = "No achievements for this game on RetroAchievements yet." }
 
@@ -88,7 +134,6 @@ public enum PanelBuilder {
         let earned = { (a: RAAchievement) in a.dateEarnedHardcore ?? a.dateEarned }
         let unlocked = p.achievements.filter { earned($0) != nil }.sorted { earned($0)! > earned($1)! }
         let locked = p.achievements.filter { earned($0) == nil }.sorted { $0.displayOrder < $1.displayOrder }
-        let full = formatter(.medium, .short, timeZone, locale)
         let day = dayText(timeZone, locale)
         if let kind = p.highestAwardKind, awards[kind] != nil, let date = p.highestAwardDate.flatMap(RADate.parse) {
             out.award = .init(kind: kind, at: Int(date.timeIntervalSince1970), day: day(date))
@@ -99,7 +144,6 @@ public enum PanelBuilder {
             return .init(id: a.id, title: a.title, description: a.description, points: a.points,
                          badgeURL: "\(media)/Badge/\(a.badgeName)\(isUnlocked ? "" : "_lock").png",
                          unlocked: isUnlocked, hardcore: a.dateEarnedHardcore != nil,
-                         unlockedText: earned(a).map { "Unlocked " + full.string(from: $0) },
                          rarityText: rarity(a).map { String(format: "%.1f%% of players have this achievement", $0) },
                          unlockedDay: earned(a).map(day), rarity: rarity(a), unlockedAt: earned(a).map { Int($0.timeIntervalSince1970) },
                          missable: !isUnlocked && a.type == "missable")
@@ -117,15 +161,15 @@ public enum PanelBuilder {
         return out
     }
 
-    public static func signedOut() -> PanelPayload { .init(state: "signedOut", message: "Sign in to RetroAchievements to see your achievements here.") }
-    public static func hidden() -> PanelPayload { .init(state: "hidden") }
+    public static func signedOut() -> PanelPayload { .init(state: .signedOut, message: "Sign in to RetroAchievements to see your achievements here.") }
+    public static func hidden() -> PanelPayload { .init(state: .hidden) }
 
     public static func notMatched(consoleId: Int?, verification: Verification) -> PanelPayload {
-        .init(state: "notMatched", message: "Couldn't find this game on RetroAchievements.", consoleId: consoleId)
+        .init(state: .notMatched, message: "Couldn't find this game on RetroAchievements.", consoleId: consoleId)
     }
 
     public static func failed(cached: PanelPayload?, savedAt: Date?) -> PanelPayload {
-        guard var cached else { return .init(state: "error", message: "Couldn't reach RetroAchievements.") }
+        guard var cached else { return .init(state: .error, message: "Couldn't reach RetroAchievements.") }
         if let savedAt { cached.updatedText = lastUpdated(savedAt) }
         return cached
     }
@@ -135,7 +179,12 @@ public enum PanelBuilder {
         case .verified: nil
         case .unrecognizedHash: "RetroAchievements doesn't recognize this ROM version, so \(emulatorName) won't unlock these achievements."
         case .unchecked: "Couldn't check this ROM version."
-        case .blocked: "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder."
+        case .blocked:
+            #if os(macOS)
+            "macOS won't let Steam RetroAchievements read this ROM. Move it to the ROMs folder in your home folder."
+            #else
+            "Steam RetroAchievements can't read this ROM. Check the file and folder permissions."
+            #endif
         case .missing: "Can't find this game's ROM file."
         }
     }

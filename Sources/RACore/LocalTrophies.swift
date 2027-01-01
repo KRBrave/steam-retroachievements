@@ -24,12 +24,12 @@ public enum LocalTrophies {
         var sets = shadSets(folder, args, appData, data, user)
         if sets.isEmpty { sets = oldShadSets(folder, args, appData, data) }
         if sets.isEmpty, hasNoTrophies(args) {
-            var out = PanelPayload(state: "noSet")
+            var out = PanelPayload(state: .noSet)
             out.message = "This PS4 game has no achievements."
             return out
         }
         guard !sets.isEmpty else {
-            var out = PanelPayload(state: "error")
+            var out = PanelPayload(state: .error)
             out.message = "No trophy files found. Launch the game once, and make sure the shortcut's Launch Options contain the path to its eboot.bin."
             return out
         }
@@ -141,7 +141,7 @@ public enum LocalTrophies {
     /// The first set is the game's page; any others are its subsets, which Steam shows as separate achievement sets.
     static func payload(_ sets: [TrophySet], console: String = "PlayStation 4") -> PanelPayload {
         var out = page(sets[0], 0, console)
-        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset, console) }.filter { $0.state == "matched" }
+        out.subsets = sets.enumerated().dropFirst().map { page($0.element, $0.offset, console) }.filter { $0.state == .matched }
         return out
     }
 
@@ -150,7 +150,6 @@ public enum LocalTrophies {
         let grades = ["P": "Platinum", "G": "Gold", "S": "Silver", "B": "Bronze"]
         let points = ["P": 300, "G": 90, "S": 30, "B": 15]
         let day = PanelBuilder.dayText(.current, .current)
-        let full = PanelBuilder.formatter(.medium, .short, .current, .current)
 
         var rows: [(order: Int, row: PanelPayload.Row)] = []
         var earned = 0, total = 0
@@ -164,12 +163,11 @@ public enum LocalTrophies {
                 // Steam's page can't load files from disk, so the icon travels inside the address.
                 let icon = (t.iconData ?? (try? Data(contentsOf: t.icon))).map { "data:image/png;base64," + $0.base64EncodedString() } ?? ""
                 rows.append((s * 1000 + t.id, .init(
-                    id: s * 1000 + t.id, title: secret ? "Hidden trophy" : t.name, description: secret ? "" : t.detail,
+                    id: s * 1000 + t.id, title: t.name, description: t.detail,
                     points: value, badgeURL: icon, unlocked: unlocked, hardcore: false,
-                    unlockedText: unlocked ? date.map { "Unlocked " + full.string(from: $0) } ?? "Unlocked" : nil,
                     rarityText: grades[t.grade].map { $0 + " trophy" }, unlockedDay: date.map(day), rarity: nil,
                     unlockedAt: unlocked ? t.unlockedAt : nil, missable: false,
-                    secretTitle: secret ? t.name : nil, secretDescription: secret ? t.detail : nil)))
+                    hidden: secret ? true : nil)))
             }
         }
         // Newest unlocks first, then the locked ones in trophy order, as for RetroAchievements.
@@ -179,7 +177,7 @@ public enum LocalTrophies {
             return a.order < b.order
         }
 
-        var out = PanelPayload(state: rows.isEmpty ? "noSet" : "matched")
+        var out = PanelPayload(state: rows.isEmpty ? .noSet : .matched)
         out.achievements = rows.map { $0.row }
         // A negative id marks a local set, so nothing asks RetroAchievements about it.
         let number = Int(set.npId.dropFirst(4).prefix(5)) ?? 1

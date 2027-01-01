@@ -9,7 +9,7 @@ struct XboxSettings: Codable {
     }
 }
 
-struct XboxGame { var title, titleId: String; var path: URL }
+struct X360Game { var title, titleId: String; var path: URL }
 
 /// Xbox 360 games and Xenia's achievement files. Read-only. Numbers on the console are big-endian.
 enum XboxLibrary {
@@ -92,8 +92,8 @@ enum XboxLibrary {
         return nil
     }
 
-    static func games(in folders: [String]) -> [XboxGame] {
-        var out: [XboxGame] = [], seen = Set<String>()
+    static func games(in folders: [String]) -> [X360Game] {
+        var out: [X360Game] = [], seen = Set<String>()
         func look(_ dir: URL, _ depth: Int) {
             let names = LocalTrophies.list(dir)
             let xex = names.first { $0.lowercased() == "default.xex" }
@@ -197,7 +197,7 @@ extension BridgeHandler {
         guard XboxLibrary.isXenia(shortcut.exe) else { return nil }
         let settings = XboxSettings.load(xboxFile)
         let fail = { (message: String) -> PanelPayload in
-            var out = PanelPayload(state: "error")
+            var out = PanelPayload(state: .error)
             out.message = message
             return out
         }
@@ -211,7 +211,7 @@ extension BridgeHandler {
             return fail("No Xbox 360 achievements saved yet. Start the game once in Xenia Canary, signed in to a profile.")
         }
         guard !parsed.list.isEmpty else {
-            var out = PanelPayload(state: "noSet")
+            var out = PanelPayload(state: .noSet)
             out.message = "This Xbox 360 game has no achievements."
             return out
         }
@@ -270,15 +270,15 @@ extension BridgeHandler {
                 let dir = program.lastIndex { $0 == "/" || $0 == "\\" }.map { String(program[...$0]) } ?? ""
                 spec = ShortcutSpec(name: game.title, exe: "\"\(program)\"", launchOptions: "\"\(path)\"", startDir: "\"\(dir)\"", bundle: program)
             }
-            let status = line != nil ? "alreadyInSteam" : program == nil ? "noEmulator" : "ready"
+            let status: ScanRow.Status = line != nil ? .alreadyInSteam : program == nil ? .noEmulator : .ready
             return ScanRow(id: "x360-" + game.path.path, title: line?.name ?? game.title, folder: game.path.deletingLastPathComponent().path, status: status,
-                           statusText: status == "noEmulator" ? "Locate Xenia in Settings, under Xbox 360." : status == "ready" ? game.titleId : "Already in Steam",
+                           statusText: status == .noEmulator ? "Locate Xenia in Settings, under Xbox 360." : status == .ready ? game.titleId : "Already in Steam",
                            consoleId: nil, consoleName: "Xbox 360", emulator: "xenia", emulatorChoices: choice, shortcut: spec, appid: line?.appid)
         }
         rows += lines.compactMap { line -> ScanRow? in
             guard let appid = line.appid, !used.contains(appid) else { return nil }
             return ScanRow(id: "steam-\(appid)", title: line.name ?? "Xbox 360 game", folder: (LocalTrophies.unquote(line.exe) as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: "Xbox 360",
+                           status: .alreadyInSteam, statusText: "Already in Steam", consoleId: nil, consoleName: "Xbox 360",
                            emulator: "xenia", emulatorChoices: choice, appid: appid)
         }
         return rows

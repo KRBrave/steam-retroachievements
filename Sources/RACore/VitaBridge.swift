@@ -123,14 +123,14 @@ extension BridgeHandler {
         let data = settings.directory.map { URL(fileURLWithPath: $0) } ?? VitaLibrary.defaultDirectory(LocalTrophies.unquote(shortcut.exe))
         guard let data, let id = VitaLibrary.titleId(shortcut.launchOptions),
               LocalTrophies.exists(data.appendingPathComponent("ux0/app/\(id)")) else {
-            var out = PanelPayload(state: "error")
+            var out = PanelPayload(state: .error)
             out.message = "Couldn't find this PS Vita game. Check the Vita3K data folder in Settings, and that the Launch Options contain -r and the game's ID."
             return out
         }
         let sets = VitaLibrary.sets(data, titleId: id, user: settings.profile)
         guard !sets.isEmpty else {
             let shipped = LocalTrophies.list(data.appendingPathComponent("ux0/app/\(id)/sce_sys/trophy")).contains { $0.hasPrefix("NPWR") }
-            var out = PanelPayload(state: shipped ? "error" : "noSet")
+            var out = PanelPayload(state: shipped ? .error : .noSet)
             out.message = shipped ? "Couldn't read this PS Vita game's trophies. Start it once in Vita3K." : "This PS Vita game has no achievements."
             return out
         }
@@ -182,17 +182,17 @@ extension BridgeHandler {
                 let dir = program.lastIndex { $0 == "/" || $0 == "\\" }.map { String(program[...$0]) } ?? ""
                 spec = ShortcutSpec(name: game.title, exe: "\"\(program)\"", launchOptions: "-r \(game.titleId)", startDir: "\"\(dir)\"", bundle: program)
             }
-            let status = line != nil ? "alreadyInSteam" : program == nil ? "noEmulator" : "ready"
+            let status: ScanRow.Status = line != nil ? .alreadyInSteam : program == nil ? .noEmulator : .ready
             let icon = game.root.appendingPathComponent("sce_sys/icon0.png")
             return ScanRow(id: "vita-" + game.titleId, title: line?.name ?? game.title, folder: game.root.path, status: status,
-                           statusText: status == "noEmulator" ? "Locate Vita3K in Settings, under PS Vita." : status == "ready" ? game.titleId : "Already in Steam",
+                           statusText: status == .noEmulator ? "Locate Vita3K in Settings, under PS Vita." : status == .ready ? game.titleId : "Already in Steam",
                            consoleId: nil, consoleName: "PlayStation Vita", emulator: "vita3k", emulatorChoices: choice,
                            shortcut: spec, appid: line?.appid, iconPath: LocalTrophies.exists(icon) ? icon.path : nil)
         }
         rows += lines.compactMap { line -> ScanRow? in
             guard let appid = line.appid, !used.contains(appid) else { return nil }
             return ScanRow(id: "steam-\(appid)", title: line.name ?? "PS Vita game", folder: (LocalTrophies.unquote(line.exe) as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: "PlayStation Vita",
+                           status: .alreadyInSteam, statusText: "Already in Steam", consoleId: nil, consoleName: "PlayStation Vita",
                            emulator: "vita3k", emulatorChoices: choice, appid: appid)
         }
         return rows

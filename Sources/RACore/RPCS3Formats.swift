@@ -9,7 +9,8 @@ import FoundationXML
 enum PS3File {
     static func read(_ url: URL, limit: Int = 2 << 20) -> Data? {
         if let disc = PS3Disc(url) { return disc.read(limit: limit) }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        guard LocalFile.isRegularFile(url, followSymlinks: true),
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd(), size > 0, size <= limit,
               (try? handle.seek(toOffset: 0)) != nil,
@@ -31,18 +32,20 @@ enum PS3File {
     }
 
     static func sfo(_ data: Data) -> [String: String]? {
-        guard data.count >= 20, data.le(0) == 0x46535000 else { return nil }
+        // Real ones are a few kilobytes. In a big one, thousands of entries could each name all of it.
+        guard (20...65_536).contains(data.count), data.le(0) == 0x46535000 else { return nil }
         let keys = data.le(8), values = data.le(12), count = data.le(16)
         guard count <= 4096, 20 + count * 16 <= keys, keys <= values, values <= data.count else { return nil }
         var result = [String: String]()
+        let base = data.startIndex
         for i in 0..<count {
             let p = 20 + i * 16, key = keys + data.le(p, 2), type = data.le(p + 2, 2)
             let length = data.le(p + 4), start = values + data.le(p + 12)
-            guard key < values, start + length <= data.count, length <= data.le(p + 8),
-                  let end = data[key..<values].firstIndex(of: 0) else { return nil }
-            let name = String(decoding: data[key..<end], as: UTF8.self)
+            guard key < values, start <= data.count, length <= data.count - start, length <= data.le(p + 8),
+                  let end = data[(base + key)..<(base + values)].firstIndex(of: 0) else { return nil }
+            let name = String(decoding: data[(base + key)..<end], as: UTF8.self)
             if type == 0x0204 || type == 4 {
-                result[name] = String(decoding: data[start..<(start + length)].prefix { $0 != 0 }, as: UTF8.self)
+                result[name] = String(decoding: data[(base + start)..<(base + start + length)].prefix { $0 != 0 }, as: UTF8.self)
             } else if type == 0x0404, length == 4 {
                 result[name] = String(data.le(start))
             }
@@ -50,7 +53,7 @@ enum PS3File {
         return result
     }
 
-    struct State: Equatable {
+    struct State: Equatable, Sendable {
         var earned: Bool
         var date: Date?
     }
@@ -89,20 +92,36 @@ enum PS3File {
             guard data.count >= 64, data.be(0) == 0xdca24d00, data.be(20) == 64 else { return nil }
             let count = data.be(16), end = 64 + count * 64
             guard count <= 4096, end <= data.count else { return nil }
+            let base = data.startIndex
             bytes = data
             for i in 0..<count {
                 let p = 64 + 64 * i
-                let name = String(decoding: data[p..<(p + 32)].prefix { $0 != 0 }, as: UTF8.self)
+                let name = String(decoding: data[(base + p)..<(base + p + 32)].prefix { $0 != 0 }, as: UTF8.self)
                 guard let start = Int(exactly: data.wide(p + 32)), let size = Int(exactly: data.wide(p + 40)),
                       start >= end, size <= data.count, start <= data.count - size else { return nil }
-                files[name] = start..<(start + size)
+                files[name] = (base + start)..<(base + start + size)
             }
         }
 
         subscript(name: String) -> Data? {
-            guard let range = files[name], range.count <= 2 << 20 else { return nil }
-            return bytes.subdata(in: range)
+            let range = files[name] ?? files.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+            guard let range, range.count <= 2 << 20 else { return nil }
+            return Data(bytes[range])
         }
+    }
+
+    /// Exact child first; on case-sensitive filesystems (Linux) or inside disc images, falls back to a case-insensitive match.
+    static func child(_ dir: URL, named name: String) -> URL {
+        let exact = dir.appendingPathComponent(name)
+        #if os(Windows)
+        // Windows filesystem paths are case-insensitive; skip FileManager.fileExists to avoid unnecessary handle opens.
+        if PS3Disc(dir) == nil { return exact }
+        #endif
+        if exists(exact) { return exact }
+        if let hit = children(dir).first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            return dir.appendingPathComponent(hit)
+        }
+        return exact
     }
 }
 
@@ -118,7 +137,7 @@ struct PS3Disc {
         init?(_ image: URL) {
             if image.pathExtension.lowercased() == "chd" {
                 file = nil
-                chd = chd_image_open(image.path)
+                chd = image.withUnsafeFileSystemRepresentation { $0.flatMap { chd_image_open($0) } }
                 if chd == nil { return nil }
             } else {
                 chd = nil
@@ -132,6 +151,7 @@ struct PS3Disc {
         }
 
         func read(_ offset: UInt64, _ count: Int) -> Data? {
+            guard count >= 0 else { return nil }
             if let file {
                 guard (try? file.seek(toOffset: offset)) != nil, let data = try? file.read(upToCount: count), data.count == count else { return nil }
                 return data
@@ -182,23 +202,27 @@ struct PS3Disc {
         return item.flatMap { body(file, $0, wide) }
     }
 
-    private static func bytes(_ file: Source, _ sector: Int, _ count: Int) -> Data? { file.read(UInt64(sector) * 2048, count) }
+    private static func bytes(_ file: Source, _ sector: Int, _ count: Int) -> Data? {
+        guard sector >= 0, count >= 0 else { return nil }
+        return file.read(UInt64(sector) * 2048, count)
+    }
 
     private static func item(_ data: Data, _ p: Int) -> Item {
-        Item(start: data.le(p + 2), size: data.le(p + 10), isFolder: data[p + 25] & 2 != 0)
+        Item(start: data.le(p + 2), size: data.le(p + 10), isFolder: data[data.startIndex + p + 25] & 2 != 0)
     }
 
     private static func list(_ file: Source, _ folder: Item, _ wide: Bool) -> [(name: String, item: Item)] {
-        guard folder.isFolder, folder.size <= 1 << 20, let data = bytes(file, folder.start, folder.size) else { return [] }
+        guard folder.isFolder, folder.size >= 0, folder.size <= 1 << 20, let data = bytes(file, folder.start, folder.size) else { return [] }
+        let base = data.startIndex
         var result = [(name: String, item: Item)](), p = 0
         while p + 33 < data.count {
-            let length = Int(data[p]), name = p + 33, end = name + Int(data[p + 32])
+            let length = Int(data[base + p]), name = p + 33, end = name + Int(data[base + p + 32])
             // Entries don't cross sectors: the rest of this one is empty.
             guard length > 0 else { p = (p / 2048 + 1) * 2048; continue }
             guard end <= p + length, p + length <= data.count else { break }
             // The first two are the folder itself and the one it's in, named 0 and 1.
-            if end > name, !(end == name + 1 && data[name] < 2) {
-                let text = String(data: data[name..<end], encoding: wide ? .utf16BigEndian : .utf8) ?? ""
+            if end > name, !(end == name + 1 && data[base + name] < 2) {
+                let text = String(data: data[(base + name)..<(base + end)], encoding: wide ? .utf16BigEndian : .utf8) ?? ""
                 result.append((text.hasSuffix(";1") ? String(text.dropLast(2)) : text, item(data, p)))
             }
             p += length
@@ -209,10 +233,78 @@ struct PS3Disc {
 
 private extension Data {
     func le(_ p: Int, _ count: Int = 4) -> Int {
-        self[p..<(p + count)].reversed().reduce(0) { ($0 << 8) | Int($1) }
+        let i = startIndex + p
+        return self[i..<(i + count)].reversed().reduce(0) { ($0 << 8) | Int($1) }
     }
-    func be(_ p: Int) -> Int { self[p..<(p + 4)].reduce(0) { ($0 << 8) | Int($1) } }
-    func wide(_ p: Int) -> UInt64 { self[p..<(p + 8)].reduce(0) { ($0 << 8) | UInt64($1) } }
+    func be(_ p: Int) -> Int {
+        let i = startIndex + p
+        return self[i..<(i + 4)].reduce(0) { ($0 << 8) | Int($1) }
+    }
+    func wide(_ p: Int) -> UInt64 {
+        let i = startIndex + p
+        return self[i..<(i + 8)].reduce(0) { ($0 << 8) | UInt64($1) }
+    }
+}
+
+enum SafeXML {
+    private static let lock = NSLock()
+
+    /// Normalizes UTF-16 XML (LE/BE, with or without BOM) to UTF-8 and rejects invalid UTF-8.
+    /// swift-corelibs-foundation's XMLParser (libxml2 on Linux and Windows) traps with SIGILL
+    /// in _NSXMLParserStartElementNs if given invalid UTF-8 bytes (e.g., damaged SFM files).
+    static func normalizeToUTF8(_ bytes: Data) -> Data? {
+        let encoding: String.Encoding?
+        let body: Data
+        if bytes.starts(with: [0xFF, 0xFE]) {
+            encoding = .utf16LittleEndian
+            body = Data(bytes.dropFirst(2))
+        } else if bytes.starts(with: [0xFE, 0xFF]) {
+            encoding = .utf16BigEndian
+            body = Data(bytes.dropFirst(2))
+        } else if bytes.count >= 4, bytes.count % 2 == 0 {
+            let b0 = bytes[bytes.startIndex]
+            let b1 = bytes[bytes.index(after: bytes.startIndex)]
+            if b0 == 0x3C && b1 == 0x00 {
+                encoding = .utf16LittleEndian
+                body = bytes
+            } else if b0 == 0x00 && b1 == 0x3C {
+                encoding = .utf16BigEndian
+                body = bytes
+            } else {
+                encoding = nil
+                body = bytes
+            }
+        } else {
+            encoding = nil
+            body = bytes
+        }
+        if let encoding {
+            guard var text = String(data: body, encoding: encoding) else { return nil }
+            if text.hasPrefix("<?xml"), let end = text.range(of: "?>") {
+                let decl = String(text[..<end.upperBound])
+                let rewritten = decl.replacingOccurrences(
+                    of: #"(encoding\s*=\s*["'])utf-16(?:le|be)?(["'])"#,
+                    with: "$1utf-8$2",
+                    options: [.regularExpression, .caseInsensitive]
+                )
+                text.replaceSubrange(..<end.upperBound, with: rewritten)
+            }
+            return Data(text.utf8)
+        }
+        // Reject raw invalid UTF-8 so libxml2 never passes malformed bytes to _NSXMLParserStartElementNs.
+        guard String(data: bytes, encoding: .utf8) != nil else { return nil }
+        return bytes
+    }
+
+    static func parse(_ bytes: Data, delegate: XMLParserDelegate) -> Bool {
+        guard let normalized = normalizeToUTF8(bytes) else { return false }
+        return lock.withLock {
+            let parser = XMLParser(data: normalized)
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = delegate
+            return parser.parse() && parser.parserError == nil
+        }
+    }
 }
 
 final class TrophyMetadata: NSObject, XMLParserDelegate {
@@ -230,13 +322,22 @@ final class TrophyMetadata: NSObject, XMLParserDelegate {
     private var root = false
 
     static func parse(_ bytes: Data) -> TrophyMetadata? {
-        guard String(data: bytes, encoding: .utf8)?.contains("<!DOCTYPE") == false else { return nil }
+        guard !containsDoctype(bytes) else { return nil }
         let document = TrophyMetadata()
-        let parser = XMLParser(data: bytes)
-        parser.shouldResolveExternalEntities = false
-        parser.delegate = document
-        guard parser.parse(), parser.parserError == nil, document.root, !document.entries.isEmpty else { return nil }
+        guard SafeXML.parse(bytes, delegate: document), document.root, !document.entries.isEmpty else { return nil }
         return document
+    }
+
+    /// Rejects DTD declarations across UTF-8, UTF-16 (LE/BE), and legacy single-byte encodings without dropping valid non-UTF-8 SFM files.
+    private static func containsDoctype(_ bytes: Data) -> Bool {
+        for encoding: String.Encoding in [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian] {
+            if let s = String(data: bytes, encoding: encoding),
+               s.range(of: "<!DOCTYPE", options: .caseInsensitive) != nil {
+                return true
+            }
+        }
+        // Fallback byte scan for Shift-JIS / ISO-8859-1 or mixed-encoding XML.
+        return bytes.range(of: Data("<!DOCTYPE".utf8)) != nil || bytes.range(of: Data("<!doctype".utf8)) != nil
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,

@@ -147,17 +147,17 @@ extension BridgeHandler {
                 spec = ShortcutSpec(name: game.title, exe: "\"\(program)\"", launchOptions: (name.contains("launcher") ? "-d " : "") + "-g \"\(path)\"",
                                     startDir: "\"\(dir)\"", bundle: program)
             }
-            let status = line != nil ? "alreadyInSteam" : program == nil ? "noEmulator" : "ready"
+            let status: ScanRow.Status = line != nil ? .alreadyInSteam : program == nil ? .noEmulator : .ready
             let icon = game.root.appendingPathComponent("sce_sys/icon0.png")
             return ScanRow(id: "ps4-" + game.root.path, title: line?.name ?? game.title, folder: game.root.path, status: status,
-                           statusText: status == "noEmulator" ? "Locate shadPS4 in Settings, under PlayStation 4." : status == "ready" ? game.titleId : "Already in Steam",
+                           statusText: status == .noEmulator ? "Locate shadPS4 in Settings, under PlayStation 4." : status == .ready ? game.titleId : "Already in Steam",
                            consoleId: nil, consoleName: "PlayStation 4", emulator: "shadps4", emulatorChoices: choice,
                            shortcut: spec, appid: line?.appid, iconPath: LocalTrophies.exists(icon) ? icon.path : nil)
         }
         rows += lines.compactMap { line -> ScanRow? in
             guard let appid = line.appid, !used.contains(appid) else { return nil }
             return ScanRow(id: "steam-\(appid)", title: line.name ?? "PlayStation 4 game", folder: (LocalTrophies.unquote(line.exe) as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: nil, consoleName: "PlayStation 4",
+                           status: .alreadyInSteam, statusText: "Already in Steam", consoleId: nil, consoleName: "PlayStation 4",
                            emulator: "shadps4", emulatorChoices: choice, appid: appid)
         }
         return rows

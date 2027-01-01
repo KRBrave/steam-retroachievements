@@ -9,28 +9,11 @@ public struct Services: Sendable {
     let client: RAClient
 
     public init(credentials: RACredentials, dataDirectory: URL, transport: HTTPTransport = URLSessionTransport()) {
-        Self.forgetOtherAccount(credentials.username, in: dataDirectory)
+        let account = AccountFiles(credentials.username, in: dataDirectory)
         client = RAClient(credentials: credentials, transport: transport)
-        ra = CachedRA(client: client, cache: DiskCache(directory: dataDirectory.appendingPathComponent("cache")))
+        ra = CachedRA(client: client, cache: DiskCache(directory: dataDirectory.appendingPathComponent("cache"), account: account))
         matcher = Matcher(ra: ra, hasher: RomHasher(), store: MatchStore(file: dataDirectory.appendingPathComponent("matches.json")))
-        playtimeHistory = PlaytimeHistory(file: dataDirectory.appendingPathComponent("playtime.json"))
-    }
-
-    /// Saved progress, leaderboards and playtime are one RA account's: another one signing in here must not be shown them.
-    /// Without a note of whose they are (an older version's data), they're the signed-in user's.
-    private static func forgetOtherAccount(_ username: String, in data: URL) {
-        let fm = FileManager.default, note = data.appendingPathComponent("account.txt"), name = username.lowercased()
-        let saved = try? String(contentsOf: note, encoding: .utf8)
-        guard saved != name else { return }
-        if saved != nil {
-            let cache = data.appendingPathComponent("cache")
-            for file in (try? fm.contentsOfDirectory(atPath: cache.path)) ?? [] where ["progress-", "leaderboards-", "masters-"].contains(where: file.hasPrefix) {
-                try? fm.removeItem(at: cache.appendingPathComponent(file))
-            }
-            try? fm.removeItem(at: data.appendingPathComponent("playtime.json"))
-        }
-        try? fm.createDirectory(at: data, withIntermediateDirectories: true)
-        try? Data(name.utf8).write(to: note, options: .atomic)
+        playtimeHistory = PlaytimeHistory(file: dataDirectory.appendingPathComponent("playtime.json"), account: account)
     }
 }
 
@@ -42,7 +25,7 @@ public struct BridgeActions: Sendable {
     public var account: @Sendable () async -> (username: String?, openAtLogin: Bool)
     /// nil on success, otherwise the error to show.
     public var signIn: @Sendable (_ username: String, _ apiKey: String) async -> String?
-    public var signOut: @Sendable () async -> Void
+    public var signOut: @Sendable () async throws -> Void
     /// Returns the setting now in effect.
     public var setOpenAtLogin: @Sendable (Bool) async -> Bool
     /// Whether Steam's debug switch stays on after the app quits.
@@ -66,7 +49,7 @@ public struct BridgeActions: Sendable {
 
     public init(openURL: @escaping @Sendable (URL) async -> Void = { _ in }, log: @escaping @Sendable (String, String) -> Void = { _, _ in },
                 account: @escaping @Sendable () async -> (username: String?, openAtLogin: Bool) = { (nil, false) },
-                signIn: @escaping @Sendable (String, String) async -> String? = { _, _ in nil }, signOut: @escaping @Sendable () async -> Void = {},
+                signIn: @escaping @Sendable (String, String) async -> String? = { _, _ in nil }, signOut: @escaping @Sendable () async throws -> Void = {},
                 setOpenAtLogin: @escaping @Sendable (Bool) async -> Bool = { $0 },
                 keepDebugPort: @escaping @Sendable () async -> Bool = { true }, setKeepDebugPort: @escaping @Sendable (Bool) async -> Bool = { $0 },
                 uninstall: @escaping @Sendable () async -> Void = {},
@@ -81,8 +64,6 @@ public struct BridgeActions: Sendable {
     }
 }
 
-extension CachedRA: @unchecked Sendable {}
-
 /// The app side of the bridge protocol `steam/inject.js` speaks (plan Task 10).
 public final class BridgeHandler: BridgeHandling {
     let services: @Sendable () async -> Services?
@@ -92,23 +73,37 @@ public final class BridgeHandler: BridgeHandling {
     let hasher: any Fingerprinting
     /// The ROM folders the user added, as a JSON array of paths (older versions saved one plain path).
     let folderFile: URL?
+    let settingsLock = NSLock()
+    let locatedEmulators = LocatedEmulators()
     let artwork: SteamGridDB
     let rpcs3: any HTTPTransport
     let logFile: URL?
     let home: String
+    let environment: [String: String]
+    let shortcutFiles: @Sendable () -> [URL]
+    private let community: CommunityAchievements?
+    private struct CommunitySelection: Decodable { let appid: UInt32; let enabled: Bool }
     let monitor = RPCS3Monitor()
+    let recompMonitor = LocalMonitor<RecompAchievements>()
     let ps3Titles = PS3Titles()
+    let recompPictures = RecompPictureSearches()
+    let recompLinks = RecompLinks()
 
     public init(services: @escaping @Sendable () async -> Services?, actions: BridgeActions, push: @escaping @Sendable (String) async -> Void,
                 installed: @escaping @Sendable () -> Installed = { .detect() }, hasher: any Fingerprinting = RomHasher(), folderFile: URL? = nil,
                 artwork: SteamGridDB = SteamGridDB(), logFile: URL? = nil, home: String = FileManager.default.homeDirectoryForCurrentUser.path,
-                rpcs3: any HTTPTransport = URLSessionTransport()) {
+                environment: [String: String] = ProcessInfo.processInfo.environment,
+                rpcs3: any HTTPTransport = URLSessionTransport(), shortcutFiles: @escaping @Sendable () -> [URL] = { SteamShortcuts.files }) {
+        community = folderFile.map { CommunityAchievements(directory: $0.deletingLastPathComponent(), home: home, environment: environment) }
         self.services = services; self.actions = actions; self.push = push; self.installed = installed; self.hasher = hasher
-        self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.rpcs3 = rpcs3
-        for (e, path) in savedEmulators() { EmulatorLaunch.remember(e, at: path) }
+        self.folderFile = folderFile; self.artwork = artwork; self.logFile = logFile; self.home = home; self.environment = environment; self.rpcs3 = rpcs3; self.shortcutFiles = shortcutFiles
+        for (e, path) in savedEmulators() { locatedEmulators.remember(e, at: path) }
     }
 
     struct ShortcutParams: Decodable { var shortcut: ShortcutInfo }
+    /// `artwork`: false leaves out a PS3 game's pictures, which are megabytes. A recomp's are small and always come along.
+    /// `first`: those of the trophies a page shows first come along even so.
+    struct PanelParams: Decodable { var shortcut: ShortcutInfo; var artwork, first: Bool? }
     struct SearchParams: Decodable { var consoleId: Int; var query: String }
     struct ChooseParams: Decodable { var shortcut: ShortcutInfo; var gameId: Int; var consoleId: Int }
     struct LogParams: Decodable { var level: String; var message: String }
@@ -130,7 +125,7 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
     struct SettingsParams: Decodable { var shortcuts: [ShortcutLine]? }
-    struct SettingsResult: Encodable { var ps3: PS3Options; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String?; var ps4: PS4Options? = nil; var vita: VitaOptions? = nil; var xbox: XboxOptions? = nil }
+    struct SettingsResult: Encodable { var ps3: PS3Options; var recomp: RecompOptions?; var username: String?; var openAtLogin, keepDebugPort: Bool; var emulators: [EmulatorStatus]; var updateVersion: String?; var ps4: PS4Options? = nil; var vita: VitaOptions? = nil; var xbox: XboxOptions? = nil }
     struct LocateEmulatorParams: Decodable { var emulator: Emulator; var path: String? }
     struct LocateEmulatorResult: Encodable {
         var path, error: String?
@@ -146,7 +141,12 @@ public final class BridgeHandler: BridgeHandling {
     struct ScanParams: Decodable { var folders: [String]?; var folder: String?; var shortcuts: [ShortcutLine]; var consoleOverrides: [String: Int]; var emulatorOverrides: [String: Emulator] }
     struct Choice: Encodable { var id, name: String }
     struct ScanRow: Encodable {
-        var id, title, folder, status, statusText: String
+        enum Status: String, Encodable, Equatable, Sendable {
+            case ready, alreadyInSteam, noEmulator, chooseConsole
+        }
+        var id, title, folder: String
+        var status: Status
+        var statusText: String
         var consoleId: Int?, consoleName: String?, emulator: String?
         var emulatorChoices: [Choice]
         var shortcut: ShortcutSpec?
@@ -156,6 +156,8 @@ public final class BridgeHandler: BridgeHandling {
         var iconPath, backgroundPath: String?
         /// The name to look for on SteamGridDB, when it's another one than the title.
         var artTitle: String?
+        /// The real game name and the recomp project's own name (RecompLauncher rows only).
+        var gameName, recompName: String?
     }
     struct FolderRow: Encodable { var path: String; var missing: Bool }
     struct ScanResult: Encodable { var folders: [FolderRow]; var items: [ScanRow] }
@@ -174,10 +176,17 @@ public final class BridgeHandler: BridgeHandling {
     struct ArtworkSearchParams: Decodable { var query: String }
     struct ArtworkOptionsParams: Decodable { var gameId: Int; var kind: String }
     struct ApplyArtworkParams: Decodable { var appid: UInt32; var kind, url: String }
-    struct AutoArtworkParams: Decodable { var appid: UInt32; var title: String?; var gameId: Int?; var kinds: Set<String>?; var ps3: Bool? }
+    struct AutoArtworkParams: Decodable {
+        var appid: UInt32
+        var title: String?
+        var gameId: Int?
+        var kinds: Set<String>?
+        var ps3, deferIcon: Bool?
+    }
     struct ArtworkFileParams: Decodable { var kind: String }
     /// All nil when the user cancelled.
     struct ArtworkFileResult: Encodable { var name, ext, data, error: String? }
+    struct MissingIconsParams: Decodable { var appids: [UInt32] }
     struct ArtworkIconParams: Decodable { var appid: UInt32; var data: Data }
     struct DiagnosticsParams: Decodable { var steamBuild: Int? }
     struct LeaderboardsParams: Decodable { var gameIds: [Int]; var fresh: Bool? }
@@ -206,23 +215,45 @@ public final class BridgeHandler: BridgeHandling {
     struct ArtworkURLsParams: Decodable { var gameId: Int; var title: String }
 
     public func handle(method: String, params: Data) async throws -> Data {
+        try await EmulatorLaunch.withLocated(locatedEmulators) {
+            try await dispatch(method: method, params: params)
+        }
+    }
+
+    private func dispatch(method: String, params: Data) async throws -> Data {
         let d = JSONDecoder()
         switch method {
         case "log":
             let p = try d.decode(LogParams.self, from: params)
             actions.log(p.level, p.message)
             return Data("null".utf8)
-        case "getPanel":
-            return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: false))
+        case "communityGames":
+            return try encode(await community?.catalog() ?? [])
+        case "configureCommunity":
+            let p = try d.decode(CommunitySelection.self, from: params)
+            guard let community else { throw CommunityAchievements.Failure.unavailable }
+            return try encode(await community.configure(p.appid, enabled: p.enabled))
         case "translateTrophies":
             let shortcut = try d.decode(ShortcutParams.self, from: params).shortcut
-            if let trophies = ps4Panel(shortcut) ?? vitaPanel(shortcut) ?? xboxPanel(shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
+            if let trophies = localPanel(shortcut) { return try encode(await TrophyTranslator.shared.translate(trophies, force: true)) }
             if Self.isPS3(shortcut), let provider = ps3Provider(shortcut, detected: detectedRPCS3) {
                 return try encode(await TrophyTranslator.shared.translate(provider.official(provider.panel(provider.snapshot())), force: true))
             }
-            return try encode(await panel(shortcut, fresh: false))
+            return try encode(await panel(shortcut, fresh: false, artwork: true, first: false))
+        case "configurePS4":
+            return try encode(try await configurePS4(try d.decode(PS4Selection.self, from: params)))
+        case "configureVita":
+            return try encode(try await configureVita(try d.decode(VitaSelection.self, from: params)))
+        case "configureXbox":
+            return try encode(try await configureXbox(try d.decode(XboxSelection.self, from: params)))
+        case "romFolders":
+            return try encode(romFolders())
+        case "getPanel":
+            let p = try d.decode(PanelParams.self, from: params)
+            return try encode(await panel(p.shortcut, fresh: false, artwork: p.artwork ?? true, first: p.first ?? false))
         case "refreshPanel":
-            return try encode(await panel(try d.decode(ShortcutParams.self, from: params).shortcut, fresh: true))
+            let p = try d.decode(PanelParams.self, from: params)
+            return try encode(await panel(p.shortcut, fresh: true, artwork: p.artwork ?? true, first: p.first ?? false))
         case "chooseGame":
             let p = try d.decode(ChooseParams.self, from: params)
             guard let s = await services() else { return try encode(PanelBuilder.signedOut()) }
@@ -241,30 +272,49 @@ public final class BridgeHandler: BridgeHandling {
             let (username, openAtLogin) = await actions.account()
             let shortcuts = (try? d.decode(SettingsParams.self, from: params))?.shortcuts ?? []
             let (found, chosen) = resolvedInstalled(shortcuts: shortcuts)
-            return try encode(SettingsResult(ps3: ps3Options(found.emulators[.rpcs3]?.exe), username: username, openAtLogin: openAtLogin, keepDebugPort: await actions.keepDebugPort(),
+            return try encode(SettingsResult(ps3: ps3Options(found.emulators[.rpcs3]?.exe), recomp: recompOptions(shortcuts: shortcuts), username: username, openAtLogin: openAtLogin, keepDebugPort: await actions.keepDebugPort(),
                                              emulators: Emulator.allCases.map { e in
                                                  let launcher = found.emulators[e]
                                                  let path = launcher.map { $0.args.isEmpty ? $0.exe : "\($0.exe) \($0.args)" }
                                                  return EmulatorStatus(id: e.rawValue, name: e.displayName, installed: launcher != nil, chosen: chosen.contains(e), path: path)
                                              },
                                              updateVersion: await actions.updateVersion(), ps4: ps4Options([]), vita: vitaOptions([]), xbox: xboxOptions([])))
-        case "configureXbox":
-            return try encode(try await configureXbox(try d.decode(XboxSelection.self, from: params)))
-        case "configureVita":
-            return try encode(try await configureVita(try d.decode(VitaSelection.self, from: params)))
-        case "configurePS4":
-            return try encode(try await configurePS4(try d.decode(PS4Selection.self, from: params)))
         case "configurePS3":
             return try encode(await configurePS3(d.decode(PS3Selection.self, from: params)))
-        case "ps3Progress":
-            return try encode(ps3Progress(d.decode(PlaytimeParams.self, from: params).shortcuts))
-        case "ps3Poll":
-            let p = try d.decode(PS3Poll.self, from: params)
-            // Looked up once, when the game starts: finding RPCS3 and the game can take a walk through the disk.
-            let known = p.start ? nil : await monitor.provider(p.shortcut.appid)
-            guard p.start || known != nil, let provider = ps3Provider(p.shortcut, known: known, detected: detectedRPCS3) else { return try encode(RPCS3Monitor.Update(restart: true)) }
-            var update = await monitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: p.since.map(Date.init(timeIntervalSince1970:)))
-            if let panel = update.panel { update.panel = await TrophyTranslator.shared.translate(provider.official(panel)) }
+        case "configureRecomp":
+            return try encode(await configureRecomp(d.decode(RecompSelection.self, from: params)))
+        case "localProgress":
+            return try encode(await localProgress(d.decode(PlaytimeParams.self, from: params).shortcuts))
+        case "recompNames":
+            return try encode(await recompNames(d.decode(PlaytimeParams.self, from: params).shortcuts))
+        case "localPoll":
+            let p = try d.decode(LocalPoll.self, from: params)
+            if CommunityAchievements.packages[p.shortcut.appid] != nil, let community {
+                return try await community.request(p.shortcut.appid, p.start ? "start" : "poll")
+            }
+            let since = p.since.map(Date.init(timeIntervalSince1970:))
+            if Self.isPS3(p.shortcut) {
+                // Looked up once, when the game starts: finding RPCS3 and the game can take a walk through the disk.
+                let known = p.start ? nil : await monitor.provider(p.shortcut.appid)
+                guard p.start || known != nil, let provider = ps3Provider(p.shortcut, known: known, detected: detectedRPCS3) else { return try encode(RPCS3Monitor.Update(restart: true)) }
+                var polled = await monitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since)
+                if let found = polled.panel { polled.panel = await TrophyTranslator.shared.translate(provider.official(found)) }
+                return try encode(polled)
+            }
+            let known = p.start ? nil : await recompMonitor.provider(p.shortcut.appid)
+            guard p.start || known != nil, var provider = recompProvider(p.shortcut, known: known) else { return try encode(LocalMonitor<RecompAchievements>.Update(restart: true)) }
+            await provider.settled()
+            var update = await recompMonitor.poll(provider, appid: p.shortcut.appid, start: p.start, since: since)
+            // Only look up pictures on start or when a new matched snapshot was just read (e.g. a pack subgame resolved mid-session),
+            // never re-opening store.json or walking ROM folders on idle 3 s polls.
+            if (p.start || update.panel?.state == .matched), provider.pictures.isEmpty,
+               let snap = await recompMonitor.snapshot(p.shortcut.appid) {
+                provider = await withPictures(provider, snap, p.shortcut, cooldown: 300)
+                if !provider.pictures.isEmpty {
+                    await recompMonitor.replace(provider, p.shortcut.appid)
+                    if update.panel != nil { update.panel = provider.panel(snap) }
+                }
+            }
             return try encode(update)
         case "ps3Icon":
             return try encode(ps3Icon(d.decode(PathParams.self, from: params).path))
@@ -273,23 +323,28 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(ps3TrophyIcons(resolvedInstalled(shortcuts: shortcuts).installed.emulators[.rpcs3]?.exe))
         case "ps3About":
             return try encode(await ps3About(d.decode(PS3AboutParams.self, from: params)))
+        case "recompAbout":
+            return try encode(await recompAbout(d.decode(RecompAboutParams.self, from: params)))
         case "ps3Picture":
             return try encode(ps3Picture(d.decode(PS3PictureParams.self, from: params)))
-        case "ps3Stop":
-            await monitor.reset(try d.decode(ShortcutParams.self, from: params).shortcut.appid)
+        case "localStop":
+            let appid = try d.decode(ShortcutParams.self, from: params).shortcut.appid
+            if CommunityAchievements.packages[appid] != nil { await community?.stop(appid) }
+            await monitor.reset(appid)
+            await recompMonitor.reset(appid)
             return Data("null".utf8)
         case "locateEmulator":
             let p = try d.decode(LocateEmulatorParams.self, from: params)
             return try encode(await locateEmulator(p))
         case "forgetEmulator":
             let p = try d.decode(ForgetEmulatorParams.self, from: params)
-            forgetEmulator(p.emulator)
+            try forgetEmulator(p.emulator)
             return Data("null".utf8)
         case "signIn":
             let p = try d.decode(SignInParams.self, from: params)
             return try encode(SignInResult(error: await actions.signIn(p.username, p.apiKey)))
         case "signOut":
-            await actions.signOut()
+            try await actions.signOut()
             return Data("null".utf8)
         case "setOpenAtLogin":
             return try encode(await actions.setOpenAtLogin(try d.decode(ToggleParams.self, from: params).on))
@@ -301,7 +356,7 @@ public final class BridgeHandler: BridgeHandling {
         case "installUpdate":
             return try encode(SignInResult(error: await actions.installUpdate()))
         case "scanGames":
-            return try encode(scan(try d.decode(ScanParams.self, from: params)))
+            return try encode(await scan(try d.decode(ScanParams.self, from: params)))
         case "chooseFolder":
             return try encode(PathResult(path: await actions.chooseFolder()))
         case "chooseRomFile":
@@ -323,11 +378,12 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(try await artworkURLs(p))
         case "addRomFolder":
             return try encode(SignInResult(error: addRomFolder(try d.decode(PathParams.self, from: params).path)))
-        case "romFolders":
-            return try encode(romFolders())
         case "removeRomFolder":
             let path = Self.folderPath(try d.decode(PathParams.self, from: params).path)
-            saveFolders(savedFolders().filter { $0 != path })
+            let key = MatchStore.key(Self.resolvePath(path))
+            try settingsLock.withLock {
+                try saveFolders(savedFolders().filter { $0 != path && MatchStore.key(Self.resolvePath($0)) != key })
+            }
             return Data("null".utf8)
         case "playtimes":
             let p = try d.decode(PlaytimeParams.self, from: params)
@@ -373,6 +429,8 @@ public final class BridgeHandler: BridgeHandling {
             let p = try d.decode(ArtworkIconParams.self, from: params)
             guard SteamGridDB.imageType(p.data) == "png", p.data.count <= SteamGridDB.maxImageBytes else { throw RAError.decoding }
             return try encode(result([], icon: p.data, appid: p.appid))
+        case "missingIcons":
+            return try encode(SteamShortcuts.missingIcons(try d.decode(MissingIconsParams.self, from: params).appids, files: shortcutFiles()))
         case "artworkSearch":
             return try encode(try await artwork.search(try d.decode(ArtworkSearchParams.self, from: params).query))
         case "artworkOptions":
@@ -387,6 +445,10 @@ public final class BridgeHandler: BridgeHandling {
             let art: (images: [ArtworkImage], icon: Data?)
             if let id = p.gameId { art = try await artwork.art(gameId: id, kinds: p.kinds) }
             else if let title = p.title { art = try await artwork.art(title: title, kinds: p.kinds, years: p.ps3 == true ? SteamGridDB.ps3Years : nil) } else { art = ([], nil) }
+            // A bulk fill rechecks Steam before writing. The file may now contain the user's own icon.
+            if p.deferIcon == true {
+                return try encode(ArtworkResult(images: art.images, iconPath: nil, icon: art.icon?.base64EncodedString()))
+            }
             return try encode(result(art.images, icon: art.icon, appid: p.appid))
         case "openLog":
             await actions.openLog()
@@ -395,7 +457,7 @@ public final class BridgeHandler: BridgeHandling {
             return try encode(await diagnostics(steamBuild: try d.decode(DiagnosticsParams.self, from: params).steamBuild))
         case "openURL":
             let p = try d.decode(URLParams.self, from: params)
-            guard BridgeRouter.isAllowedExternalURL(p.url), let url = URL(string: p.url) else { throw BridgeError.urlNotAllowed }
+            guard BridgeRouter.isAllowedExternalURL(p.url) || recompLinks.contains(p.url), let url = URL(string: p.url) else { throw BridgeError.urlNotAllowed }
             await actions.openURL(url)
             return Data("null".utf8)
         default:
@@ -442,9 +504,12 @@ public final class BridgeHandler: BridgeHandling {
     private func chooseArtworkFile(kind: String) async -> ArtworkFileResult {
         guard let path = await actions.chooseFile() else { return ArtworkFileResult() }
         let name = (path as NSString).lastPathComponent
-        let size = ((try? FileManager.default.attributesOfItem(atPath: Self.resolvePath(path)))?[.size] as? NSNumber)?.intValue ?? 0
-        guard size <= SteamGridDB.maxImageBytes else { return ArtworkFileResult(error: "\(name) is larger than 20 MB.") }
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let ext = SteamGridDB.imageType(data) else {
+        let resolved = Self.resolvePath(path)
+        guard let meta = LocalFile.metadata(resolved), meta.type == .typeRegular else {
+            return ArtworkFileResult(error: "\(name) isn't a PNG or JPEG image.")
+        }
+        guard meta.size <= UInt64(SteamGridDB.maxImageBytes) else { return ArtworkFileResult(error: "\(name) is larger than 20 MB.") }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: resolved)), let ext = SteamGridDB.imageType(data) else {
             return ArtworkFileResult(error: "\(name) isn't a PNG or JPEG image.")
         }
         guard kind != "icon" || ext == "png" else { return ArtworkFileResult(error: "Icons have to be PNG images.") }
@@ -464,12 +529,16 @@ public final class BridgeHandler: BridgeHandling {
         return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
     }
 
-    private static func folderPath(_ path: String) -> String { URL(fileURLWithPath: (path as NSString).expandingTildeInPath).path }
+    private static func folderPath(_ path: String) -> String {
+        guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).path
+    }
+    private var defaultFolder: String { Scanner.defaultFolder(home: URL(fileURLWithPath: home)).path }
     private static func resolvePath(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
 
     private func romFolders(_ override: [String]? = nil) -> [FolderRow] {
         let saved = savedFolders()
-        let paths = (override ?? (saved.isEmpty ? [Scanner.defaultFolder().path] : saved)).map(Self.folderPath)
+        let paths = (override ?? (saved.isEmpty ? [defaultFolder] : saved)).map(Self.folderPath)
         return paths.map { FolderRow(path: $0, missing: !Self.isFolder($0)) }
     }
 
@@ -480,25 +549,30 @@ public final class BridgeHandler: BridgeHandling {
     /// Folders that are gone (an SD card taken out) stay in the list so they work again when it's back.
     private func savedFolders() -> [String] {
         guard let data = folderFile.flatMap({ try? Data(contentsOf: $0) }) else { return [] }
-        if let list = try? JSONDecoder().decode([String].self, from: data) { return list }
+        if let list = try? JSONDecoder().decode([String].self, from: data) { return list.filter { !$0.isEmpty } }
         let old = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return old.isEmpty ? [] : [old]
     }
 
-    private func saveFolders(_ folders: [String]) {
-        guard let folderFile else { return }
-        try? FileManager.default.createDirectory(at: folderFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? JSONEncoder().encode(folders).write(to: folderFile, options: .atomic)
+    private func saveFolders(_ folders: [String]) throws {
+        guard let folderFile else { throw CocoaError(.fileWriteUnknown) }
+        try FileManager.default.createDirectory(at: folderFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(folders).write(to: folderFile, options: .atomic)
     }
 
     /// nil on success, otherwise the error to show.
     private func addRomFolder(_ typed: String) -> String? {
         let path = Self.folderPath(typed)
-        guard Self.isFolder(path) else { return "That isn't a folder that exists." }
-        // The first folder joins the default one rather than replacing it.
-        let saved = savedFolders().isEmpty ? [Scanner.defaultFolder().path] : savedFolders()
-        if !saved.contains(path) { saveFolders(saved + [path]) }
-        return nil
+        guard !path.isEmpty, Self.isFolder(path) else { return "That isn't a folder that exists." }
+        do {
+            try settingsLock.withLock {
+                var saved = savedFolders()
+                if saved.isEmpty { saved.append(defaultFolder) }
+                let key = MatchStore.key(Self.resolvePath(path))
+                if !saved.contains(where: { MatchStore.key(Self.resolvePath($0)) == key }) { try saveFolders(saved + [path]) }
+            }
+            return nil
+        } catch { return "Couldn't save the ROM folders. Check that the app can write to its data folder." }
     }
 
     private var emulatorsFile: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("emulators.json") }
@@ -511,11 +585,11 @@ public final class BridgeHandler: BridgeHandling {
         return out
     }
 
-    private func saveEmulators(_ map: [Emulator: String]) {
-        guard let emulatorsFile else { return }
+    private func saveEmulators(_ map: [Emulator: String]) throws {
+        guard let emulatorsFile else { throw CocoaError(.fileWriteUnknown) }
         let raw = Dictionary(uniqueKeysWithValues: map.map { ($0.key.rawValue, $0.value) })
-        try? FileManager.default.createDirectory(at: emulatorsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? Self.encoder.encode(raw).write(to: emulatorsFile, options: .atomic)
+        try FileManager.default.createDirectory(at: emulatorsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.encoder.encode(raw).write(to: emulatorsFile, options: .atomic)
     }
 
     /// Applies chosen overrides (if still on disk) over detected emulators over launchers learned from Steam shortcuts.
@@ -560,61 +634,74 @@ public final class BridgeHandler: BridgeHandling {
         }
         let resolved = EmulatorFinder.resolveLocated(raw, for: p.emulator)
         if let path = resolved.path {
-            var saved = savedEmulators()
-            saved[p.emulator] = path
-            saveEmulators(saved)
-            EmulatorLaunch.remember(p.emulator, at: path)
+            do {
+                try settingsLock.withLock {
+                    var saved = savedEmulators()
+                    saved[p.emulator] = path
+                    try saveEmulators(saved)
+                    locatedEmulators.forget(p.emulator)
+                    locatedEmulators.remember(p.emulator, at: path)
+                }
+            } catch { return LocateEmulatorResult(path: nil, error: "Couldn't save the emulator location. Check the app's data folder.") }
         }
         return LocateEmulatorResult(path: resolved.path, error: resolved.error)
     }
 
-    private func forgetEmulator(_ emulator: Emulator) {
-        var saved = savedEmulators()
-        saved.removeValue(forKey: emulator)
-        saveEmulators(saved)
+    private func forgetEmulator(_ emulator: Emulator) throws {
+        try settingsLock.withLock {
+            var saved = savedEmulators()
+            saved.removeValue(forKey: emulator)
+            try saveEmulators(saved)
+            locatedEmulators.forget(emulator)
+        }
     }
 
-    private func scan(_ p: ScanParams) -> ScanResult {
+    private func scan(_ p: ScanParams) async -> ScanResult {
         let installed = resolvedInstalled(shortcuts: p.shortcuts).installed
         // Typed folders are a one-off; with nothing saved, the default folder is scanned.
         let folders = romFolders(p.folders ?? p.folder.map { [$0] })
-        let existing = existingRomPaths(p.shortcuts)
         let emulatorOverrides = Dictionary(p.emulatorOverrides.compactMap { k, v in Int(k).map { ($0, v) } }) { a, _ in a }
         let scanner = Scanner(installed: installed, hasher: hasher)
         var seen = Set<String>()
         let items = folders.filter { !$0.missing }.flatMap {
-            scanner.scan(folder: URL(fileURLWithPath: $0.path), existingRomPaths: existing, consoleOverrides: p.consoleOverrides, emulatorOverrides: emulatorOverrides)
-        }.filter { seen.insert($0.romPath).inserted }
+            scanner.scan(folder: URL(fileURLWithPath: $0.path), existingRomPaths: [], consoleOverrides: p.consoleOverrides, emulatorOverrides: emulatorOverrides)
+        }.filter { seen.insert(MatchStore.key($0.romPath)).inserted }
         // The Steam game each ROM already is. One of these doesn't need a console or an emulator any more.
-        let inSteam = Dictionary(p.shortcuts.compactMap { line in
-            EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions)?.romPath.map { (MatchStore.key(Self.resolvePath($0)), line) }
-        }) { a, _ in a }
-        let rows = ps3Rows(installed, folders: folders, shortcuts: p.shortcuts) + items.map { item in
+        let launches = p.shortcuts.compactMap { line -> (ShortcutLine, EmulatorLaunch, String)? in
+            guard let launch = EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions), let rom = launch.romPath else { return nil }
+            return (line, launch, rom)
+        }
+        let inSteam = Dictionary(launches.map { (MatchStore.key(Self.resolvePath($0.2)), $0.0) }) { a, _ in a }
+        let ps3 = ps3Rows(installed, folders: folders, shortcuts: p.shortcuts)
+        let recomp = await recompRows(shortcuts: p.shortcuts)
+        // An encrypted image that RPCS3 knows is already one of its games.
+        let listed = Set(ps3.map { MatchStore.key(Self.resolvePath($0.folder)) })
+        let rows = ps3 + recomp + items.filter { !listed.contains(MatchStore.key($0.romPath)) }.map { item in
             let line = inSteam[MatchStore.key(item.romPath)]
-            let (status, text): (String, String) = switch line == nil ? item.status : .alreadyInSteam {
-            case .ready: ("ready", "Ready")
-            case .alreadyInSteam: ("alreadyInSteam", "Already in Steam")
-            case .noEmulator(let hint): ("noEmulator", hint)
-            case .chooseConsole: ("chooseConsole", "Choose a console")
+            let (status, text): (ScanRow.Status, String) = switch line == nil ? item.status : .alreadyInSteam {
+            case .ready: (.ready, "Ready")
+            case .alreadyInSteam: (.alreadyInSteam, "Already in Steam")
+            case .noEmulator(let hint): (.noEmulator, hint)
+            case .chooseConsole: (.chooseConsole, "Choose a console")
             }
             let choices = item.consoleId.map(EmulatorPreference.order(for:)) ?? []
             return ScanRow(id: item.romPath, title: line?.name ?? item.title, folder: (item.romPath as NSString).deletingLastPathComponent, status: status, statusText: text,
                            consoleId: item.consoleId, consoleName: item.consoleId.flatMap(Consoles.byID)?.name, emulator: item.emulator?.rawValue,
                            emulatorChoices: choices.filter { installed.emulators[$0] != nil }.map { Choice(id: $0.rawValue, name: $0.displayName) },
-                           shortcut: status == "ready" ? Scanner.shortcut(for: item, installed: installed) : nil, appid: line?.appid)
+                           shortcut: status == .ready ? Scanner.shortcut(for: item, installed: installed) : nil, appid: line?.appid)
         }
         // Emulated games in Steam whose ROM isn't in these folders: their name and artwork can be edited all the same.
         let shown = Set(rows.compactMap(\.appid))
-        let others = p.shortcuts.compactMap { line -> ScanRow? in
-            guard let appid = line.appid, !shown.contains(appid), let launch = EmulatorLaunch.parse(exe: line.exe, launchOptions: line.launchOptions),
-                  let rom = launch.romPath else { return nil }
+        let others = launches.compactMap { line, launch, rom -> ScanRow? in
+            guard let appid = line.appid, !shown.contains(appid) else { return nil }
             let console = Consoles.candidates(emulator: launch.emulator, coreFile: launch.coreFile, fingerprints: []).first.flatMap(Consoles.byID)
             return ScanRow(id: "steam-\(appid)", title: line.name ?? Titles.clean(rom), folder: (rom as NSString).deletingLastPathComponent,
-                           status: "alreadyInSteam", statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
+                           status: .alreadyInSteam, statusText: "Already in Steam", consoleId: console?.id, consoleName: console?.name,
                            emulator: launch.emulator.rawValue, emulatorChoices: [Choice(id: launch.emulator.rawValue, name: launch.emulator.displayName)], appid: appid)
         }
-        let ps4 = ps4Rows(p.shortcuts) + vitaRows(p.shortcuts) + xboxRows(p.shortcuts)
-        return ScanResult(folders: folders, items: rows + others + ps4)
+        let recompOthers = await recompOtherRows(shortcuts: p.shortcuts, excluding: shown.union(others.compactMap(\.appid)))
+        let consoles = ps4Rows(p.shortcuts) + vitaRows(p.shortcuts) + xboxRows(p.shortcuts)
+        return ScanResult(folders: folders, items: rows + others + recompOthers + consoles)
     }
 
     private func romCandidates(_ p: RomCandidatesParams) -> RomCandidatesResult {
@@ -635,25 +722,19 @@ public final class BridgeHandler: BridgeHandling {
         return urls
     }
 
-    static let recentPages = 10
-
     /// RA's playtime and last-played time for the shortcuts whose games the user has played, for Steam's Play Time and Last Played,
     /// and every matched shortcut's achievement counts, for its library tiles.
     /// Progress is fetched only for games played since it was last saved, or never saved.
     private func playtimes(_ all: [ShortcutInfo], _ s: Services) async throws -> [Playtime] {
-        // PS3 games aren't on RetroAchievements: with nothing else in the library, it isn't asked.
-        let shortcuts = all.filter { !Self.isPS3($0) }
+        // PS3 and RecompLauncher games aren't on RetroAchievements: with nothing else in the library, it isn't asked.
+        let shortcuts = all.filter { !Self.isPS3($0) && !isRecomp($0) }
         if shortcuts.isEmpty { return [] }
-        var lastPlayed: [Int: Date] = [:]
-        // shortcut: reads the 500 most recently played games; older ones keep Steam's own (empty) playtime
-        for page in 0..<Self.recentPages {
-            // A failed page fails the sync: without it, games would lose their playtime. Steam keeps what it shows until a retry.
-            let games = try await s.ra.recentlyPlayed(offset: page * 50)
-            // No last-played time: its playtime still counts, and any saved progress is as new as it gets.
-            for g in games where lastPlayed[g.gameId] == nil { lastPlayed[g.gameId] = g.lastPlayed ?? .distantPast }
-            if games.count < 50 { break }
-        }
-        var out: [Playtime] = []
+        // A failed page fails the sync: Steam keeps the previous totals until a retry.
+        let games = try await s.ra.playedGames(forLibrary: false)
+        let lastPlayed = Dictionary(uniqueKeysWithValues: games.map { ($0.gameId, $0.lastPlayed ?? .distantPast) })
+        var out: [Playtime] = [], historyRows: [(row: Int, gameId: Int)] = []
+        var totals: [Int: (seconds: Int, lastPlayed: Date)] = [:]
+        var rateLimited = false
         for shortcut in shortcuts {
             // Signed out or switched account meanwhile: a long sync must not save the old account's progress for the new one.
             guard await services()?.ra === s.ra else { throw BridgeError.signedOut }
@@ -664,43 +745,73 @@ public final class BridgeHandler: BridgeHandling {
             let played = lastPlayed[gameId], cached = s.ra.cachedProgress(gameId: gameId)
             // Not played lately: nothing has been unlocked since it was saved.
             var fetched = cached.flatMap { c in played.map { c.savedAt > $0 && c.value.userTotalPlaytime != nil } ?? true ? c.value : nil }
-            if fetched == nil { fetched = (try? await s.ra.gameProgress(gameId: gameId)) ?? cached?.value }
+            if fetched == nil {
+                if rateLimited {
+                    fetched = cached?.value
+                } else {
+                    do {
+                        fetched = try await s.ra.gameProgress(gameId: gameId)
+                    } catch RAError.http(429) {
+                        rateLimited = true
+                        fetched = cached?.value
+                    } catch {
+                        fetched = cached?.value
+                    }
+                }
+            }
             guard let progress = fetched else { out.append(failed); continue }
-            let unlocked = progress.achievements.filter { $0.dateEarned != nil || $0.dateEarnedHardcore != nil }.count
+            let unlocked = progress.achievements.count { $0.dateEarned != nil || $0.dateEarnedHardcore != nil }
             var row = Playtime(appid: shortcut.appid, unlocked: unlocked, total: progress.achievements.count)
             if let played, let seconds = progress.userTotalPlaytime {
-                let twoWeeks = s.playtimeHistory.lastTwoWeeks(gameId: gameId, total: seconds, lastPlayed: played)
-                row.minutes = (seconds + 59) / 60
+                totals[gameId] = (seconds, played)
+                historyRows.append((out.count, gameId))
+                row.minutes = PlaytimeHistory.minutes(seconds)
                 row.lastPlayed = max(0, Int(played.timeIntervalSince1970))
-                row.twoWeeks = (twoWeeks + 59) / 60
             }
             out.append(row)
         }
+        guard await services()?.ra === s.ra else { throw BridgeError.signedOut }
+        let recent = s.playtimeHistory.lastTwoWeeks(totals: totals)
+        for (index, id) in historyRows { out[index].twoWeeks = PlaytimeHistory.minutes(recent[id] ?? 0) }
         actions.log("info", "playtime for \(out.count) of \(shortcuts.count) shortcuts (\(lastPlayed.count) games played)")
         return out
     }
 
-    private func panel(_ shortcut: ShortcutInfo, fresh: Bool) async -> PanelPayload {
-        // shadPS4 trophies are local files: no RetroAchievements sign-in needed.
-        if let trophies = ps4Panel(shortcut) ?? vitaPanel(shortcut) ?? xboxPanel(shortcut) { return await TrophyTranslator.shared.translate(trophies) }
+    /// shadPS4, Vita3K and Xenia keep everything in local files: no sign-in needed.
+    private func localPanel(_ shortcut: ShortcutInfo) -> PanelPayload? {
+        ps4Panel(shortcut) ?? vitaPanel(shortcut) ?? xboxPanel(shortcut)
+    }
+
+    private func panel(_ shortcut: ShortcutInfo, fresh: Bool, artwork: Bool, first: Bool) async -> PanelPayload {
+        if let trophies = localPanel(shortcut) { return await TrophyTranslator.shared.translate(trophies) }
+        if CommunityAchievements.packages[shortcut.appid] != nil, let community {
+            do { return try JSONDecoder().decode(PanelPayload.self, from: await community.request(shortcut.appid, "panel")) }
+            catch { return PanelPayload(state: .error, message: "Couldn’t read community achievements.") }
+        }
         if Self.isPS3(shortcut) {
             // RPCS3 itself, to open its menu.
             guard let game = EmulatorLaunch.parse(exe: shortcut.exe, launchOptions: shortcut.launchOptions)?.romPath else { return PanelBuilder.hidden() }
             guard let provider = ps3Provider(shortcut, detected: detectedRPCS3) else {
-                var missing = PanelPayload(state: "noSet", message: game.lowercased().hasSuffix(".iso")
+                var missing = PanelPayload(state: .noSet, message: game.lowercased().hasSuffix(".iso")
                     ? "Couldn’t read this disc image (.iso). Check that it’s still there and is a PS3 game. If it’s encrypted, start it once in RPCS3."
                     : "Couldn’t locate the PS3 game. Check the RPCS3 data folder in Settings.")
-                missing.provider = "rpcs3"
+                missing.provider = .rpcs3
                 return missing
             }
-            return await TrophyTranslator.shared.translate(provider.official(provider.panel(provider.snapshot())))
+            let found = provider.panel(provider.snapshot(), artwork: artwork, first: first ? 10 : 0)  // as many as fit in a row
+            return await TrophyTranslator.shared.translate(provider.official(found))
+        }
+        if let provider = recompProvider(shortcut) {
+            await provider.settled()
+            let snapshot = provider.snapshot()
+            return await withPictures(provider, snapshot, shortcut).panel(snapshot)
         }
         guard let s = await services() else { return PanelBuilder.signedOut() }
         if let gameId = shortcut.gameId, let consoleId = shortcut.consoleId {
             return await payload(for: .matched(gameId: gameId, consoleId: consoleId, verification: .verified), shortcut, s, fresh: fresh)
         }
         do {
-            return await payload(for: try await s.matcher.resolve(shortcut), shortcut, s, fresh: fresh)
+            return await payload(for: try await s.matcher.resolve(shortcut, refreshLists: fresh), shortcut, s, fresh: fresh)
         } catch {
             actions.log("error", "resolve: \(error)")
             return PanelBuilder.failed(cached: nil, savedAt: nil)
@@ -735,9 +846,14 @@ public final class BridgeHandler: BridgeHandling {
         if let cachedPayload, !fresh {
             let push = push, actions = actions, appid = shortcut.appid, services = services  // the account can change before the push
             Task {
-                guard let payload = try? await fetch(), await services()?.ra === s.ra, let json = try? Self.encoder.encode(payload) else { return }
-                actions.log("info", "pushing fresh progress for \(gameId)")
-                await push("window.__sra.update({\"appid\":\(appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
+                do {
+                    let payload = try await fetch()
+                    guard await services()?.ra === s.ra, let json = try? Self.encoder.encode(payload) else { return }
+                    actions.log("info", "pushing fresh progress for \(gameId)")
+                    await push("window.__sra.update({\"appid\":\(appid),\"payload\":\(String(decoding: json, as: UTF8.self))})")
+                } catch {
+                    actions.log("error", "background refresh \(gameId): \(error)")
+                }
             }
             return cachedPayload
         }
@@ -749,11 +865,11 @@ public final class BridgeHandler: BridgeHandling {
         }
     }
 
-    static let encoder: JSONEncoder = {
+    static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = .sortedKeys
         return e
-    }()
+    }
 
     private func encode<T: Encodable>(_ v: T) throws -> Data { try Self.encoder.encode(v) }
 }

@@ -28,15 +28,68 @@ public struct UpdateLayout: Sendable {
 
 /// Follows redirects only to GitHub's release hosts, and allows the time a 25 MB download takes on a slow connection.
 public struct ReleaseDownload: HTTPTransport {
-    final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {  // the session calls it serially
-        let done: CheckedContinuation<(Data, Int), Error>
-        var body = Data()
-        init(_ done: CheckedContinuation<(Data, Int), Error>) { self.done = done }
+    static let maxBytes = 256 << 20
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { body.append(data) }
+    final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: CheckedContinuation<(Data, Int), Error>?
+        private let maxBytes: Int
+        private var body = Data()
+        private var task: URLSessionDataTask?
+        private var cancelled = false
+        private var exceededLimit = false
+
+        init(_ done: CheckedContinuation<(Data, Int), Error>, maxBytes: Int = ReleaseDownload.maxBytes) {
+            self.done = done
+            self.maxBytes = maxBytes
+        }
+
+        func attach(_ task: URLSessionDataTask) {
+            let shouldCancel: Bool = lock.withLock {
+                self.task = task
+                return cancelled
+            }
+            if shouldCancel { task.cancel() } else { task.resume() }
+        }
+
+        func cancel() {
+            let (active, cont): (URLSessionDataTask?, CheckedContinuation<(Data, Int), Error>?) = lock.withLock {
+                cancelled = true
+                let c = done
+                done = nil
+                return (task, c)
+            }
+            active?.cancel()
+            cont?.resume(throwing: CancellationError())
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            let overflow: Bool = lock.withLock {
+                guard done != nil, !cancelled else { return false }
+                if body.count + data.count > maxBytes {
+                    exceededLimit = true
+                    body.removeAll(keepingCapacity: false)
+                    return true
+                }
+                body.append(data)
+                return false
+            }
+            if overflow { dataTask.cancel() }
+        }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            if let error { done.resume(throwing: error) } else { done.resume(returning: (body, (task.response as? HTTPURLResponse)?.statusCode ?? 0)) }
+            let outcome: (CheckedContinuation<(Data, Int), Error>?, Result<(Data, Int), Error>) = lock.withLock {
+                let c = done
+                done = nil
+                if exceededLimit { return (c, .failure(UpdateFailure.download)) }
+                if let error { return (c, .failure(error)) }
+                return (c, .success((body, (task.response as? HTTPURLResponse)?.statusCode ?? 0)))
+            }
+            guard let cont = outcome.0 else { return }
+            switch outcome.1 {
+            case .success(let value): cont.resume(returning: value)
+            case .failure(let err): cont.resume(throwing: err)
+            }
         }
 
         // Refusing ends the transfer with the redirect's own status, which isn't 200, so the download is rejected.
@@ -46,19 +99,55 @@ public struct ReleaseDownload: HTTPTransport {
         }
     }
 
+    private final class CancellationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var collector: Collector?
+        private var cancelled = false
+
+        /// Returns true if cancellation already occurred before registration.
+        func set(_ collector: Collector) -> Bool {
+            lock.withLock {
+                if cancelled { return true }
+                self.collector = collector
+                return false
+            }
+        }
+
+        func cancel() {
+            let target: Collector? = lock.withLock {
+                cancelled = true
+                return collector
+            }
+            target?.cancel()
+        }
+    }
+
     public init() {}
 
     public func get(_ url: URL, headers: [String: String]) async throws -> (Data, Int) {
+        try Task.checkCancellation()
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 600
         config.timeoutIntervalForResource = 1800
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.setValue("steam-retroachievements/0.1", forHTTPHeaderField: "User-Agent")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        return try await withCheckedThrowingContinuation { done in
-            let session = URLSession(configuration: config, delegate: Collector(done), delegateQueue: nil)
-            session.dataTask(with: request).resume()
-            session.finishTasksAndInvalidate()
+        let box = CancellationBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { done in
+                let collector = Collector(done)
+                let session = URLSession(configuration: config, delegate: collector, delegateQueue: nil)
+                let task = session.dataTask(with: request)
+                if box.set(collector) {
+                    collector.cancel()
+                    session.invalidateAndCancel()
+                } else {
+                    collector.attach(task)
+                    session.finishTasksAndInvalidate()
+                }
+            }
+        } onCancel: {
+            box.cancel()
         }
     }
 }
@@ -102,7 +191,7 @@ public enum Updater {
         guard let release = await UpdateChecker.latest(transport: transport), UpdateChecker.isNewer(release.tag_name, than: current) else { throw UpdateFailure.noRelease }
         guard let asset = release.assets?.first(where: { $0.name == assetName }) else { throw UpdateFailure.noAsset }
         guard let expected = expectedHash(asset.digest) else { throw UpdateFailure.noDigest }
-        guard let url = asset.browser_download_url.flatMap(URL.init(string:)), isReleaseAsset(url) else { throw UpdateFailure.foreignHost }
+        guard let url = asset.browser_download_url.flatMap(URL.init(string:)), isReleaseAsset(url, tag: release.tag_name) else { throw UpdateFailure.foreignHost }
 
         let fm = FileManager.default
         let stage = layout.folder.appendingPathComponent(".sra-update-\(UUID().uuidString)")
@@ -118,11 +207,20 @@ public enum Updater {
         guard archiveIsSafe(archive), extract(archive, to: unpacked), !containsSymlink(unpacked) else { throw UpdateFailure.unsafeArchive }
 
         let root = layout.archiveRoot.isEmpty ? unpacked : unpacked.appendingPathComponent(layout.archiveRoot)
-        guard layout.required.allSatisfy({ fm.fileExists(atPath: root.appendingPathComponent($0).path) }) else { throw UpdateFailure.incomplete }
+        func regularFile(_ name: String) -> Bool {
+            LocalFile.isRegularFile(root.appendingPathComponent(name))
+        }
+        guard let program = layout.program.split(separator: "/").first, regularFile(layout.program),
+              layout.required.allSatisfy(regularFile), let contents = try? fm.contentsOfDirectory(atPath: root.path) else { throw UpdateFailure.incomplete }
+        // The destination can be a shared Applications folder. Only swap the bundle or the program's
+        // required files and the Windows runtime libraries shipped alongside the executable.
+        let top = String(program)
+        let required = Set(layout.required.compactMap { $0.split(separator: "/").first.map(String.init) })
+        let names = contents.filter { $0 == top || required.contains($0)
+            || (!layout.archiveRoot.isEmpty && $0.lowercased().hasSuffix(".dll") && regularFile($0)) }.sorted()
+        guard names.contains(top) else { throw UpdateFailure.incomplete }
         guard check(root.appendingPathComponent(layout.program)) else { throw UpdateFailure.doesNotRun }
 
-        let names = ((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).sorted()
-        let top = String(layout.program.split(separator: "/")[0])
         let id = UUID().uuidString
         var done: [(from: URL, to: URL)] = []  // every rename made, in order: undoing is the same list backwards
         do {
@@ -147,7 +245,7 @@ public enum Updater {
             throw UpdateFailure.relaunch
         }
         // On Windows the running program's files refuse this; removeLeftovers gets them on the next start.
-        for step in done where step.to.lastPathComponent.contains(".sra-old-") { try? fm.removeItem(at: step.to) }
+        for step in done where step.to.lastPathComponent.hasSuffix(".sra-old-\(id)") { try? fm.removeItem(at: step.to) }
     }
 
     private static func undo(_ done: [(from: URL, to: URL)], move: (URL, URL) throws -> Void) throws {
@@ -162,11 +260,16 @@ public enum Updater {
     /// failed rollback it can be the only copy left.
     public static func removeLeftovers(in folder: URL) {
         let fm = FileManager.default
+        func updateID(_ suffix: Substring) -> Bool {
+            UUID(uuidString: String(suffix)) != nil || (!suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber })
+        }
+        let prefix = ".sra-update-"
         for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] {
             let url = folder.appendingPathComponent(name)
-            if name.hasPrefix(".sra-update-") {
+            if name.hasPrefix(prefix), updateID(name.dropFirst(prefix.count)) {
                 try? fm.removeItem(at: url)
-            } else if let mark = name.range(of: ".sra-old-"), fm.fileExists(atPath: folder.appendingPathComponent(String(name[..<mark.lowerBound])).path) {
+            } else if let mark = name.range(of: ".sra-old-", options: .backwards), mark.lowerBound != name.startIndex,
+                      updateID(name[mark.upperBound...]), fm.fileExists(atPath: folder.appendingPathComponent(String(name[..<mark.lowerBound])).path) {
                 try? fm.removeItem(at: url)
             }
         }
@@ -175,21 +278,23 @@ public enum Updater {
     // MARK: Trust checks
 
     #if os(Windows)
-    private static var privateFolder: [FileAttributeKey: Any]? { nil }  // inherits the install folder's access rights
+    static var privateFolder: [FileAttributeKey: Any]? { nil }  // inherits the install folder's access rights
     #else
-    private static var privateFolder: [FileAttributeKey: Any]? { [.posixPermissions: 0o700] }
+    static var privateFolder: [FileAttributeKey: Any]? { [.posixPermissions: 0o700] }
     #endif
 
     static func isAllowedDownload(_ url: URL) -> Bool {
-        url.scheme == "https" && ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
+        url.scheme == "https" && url.user == nil && url.password == nil && (url.port == nil || url.port == 443)
+            && ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(url.host ?? "")
     }
 
-    private static func isReleaseAsset(_ url: URL) -> Bool {
-        isAllowedDownload(url) && url.host == "github.com" && url.path.hasPrefix("/hamzamohamedsg/steam-retroachievements/releases/download/")
+    private static func isReleaseAsset(_ url: URL, tag: String) -> Bool {
+        isAllowedDownload(url) && url.host == "github.com"
+            && url.path == "/hamzamohamedsg/steam-retroachievements/releases/download/\(tag)/\(assetName)"
     }
 
     /// The hex from GitHub's `sha256:<hex>`; nil for anything else, which counts as no digest.
-    private static func expectedHash(_ digest: String?) -> String? {
+    static func expectedHash(_ digest: String?) -> String? {
         guard let digest, digest.hasPrefix("sha256:") else { return nil }
         let hex = digest.dropFirst("sha256:".count)
         return hex.count == 64 && hex.allSatisfy(\.isHexDigit) ? hex.lowercased() : nil
@@ -208,7 +313,7 @@ public enum Updater {
     }
 
     // Windows has no unzip, but its built-in tar (bsdtar) reads zip files, as macOS's does.
-    private static func tar(_ args: [String]) -> (status: Int32, output: Data) {
+    static func tar(_ args: [String]) -> (status: Int32, output: Data) {
         #if os(Windows)
         runProcessData("C:\\Windows\\System32\\tar.exe", args)
         #elseif os(macOS)
@@ -218,7 +323,7 @@ public enum Updater {
         #endif
     }
 
-    private static func archiveIsSafe(_ archive: URL) -> Bool {
+    static func archiveIsSafe(_ archive: URL) -> Bool {
         let names = tar(["-tf", archive.path]), kinds = tar(["-tvf", archive.path])
         guard names.status == 0, kinds.status == 0 else { return false }
         let entries = String(decoding: names.output, as: UTF8.self).split(whereSeparator: \.isNewline)
@@ -235,9 +340,17 @@ public enum Updater {
     }
 
     /// The listing already refused these; this catches a tar whose listing looks different from the ones known here.
-    private static func containsSymlink(_ folder: URL) -> Bool {
-        guard let items = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return true }
-        for case let url as URL in items where (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { return true }
+    static func containsSymlink(_ folder: URL) -> Bool {
+        let fm = FileManager.default
+        var queue = [folder]
+        while let dir = queue.popLast() {
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return true }
+            for name in names {
+                let child = dir.appendingPathComponent(name)
+                if LocalFile.isSymlink(child) { return true }
+                if LocalFile.fileType(child) == .typeDirectory { queue.append(child) }
+            }
+        }
         return false
     }
 

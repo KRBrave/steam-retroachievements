@@ -102,12 +102,17 @@ func markerRemovalContinuesPastFailures() throws {
 
 @Test func picksSharedJSContext() throws {
     let json = #"""
-    [{"id":"a","title":"Steam","type":"page","webSocketDebuggerUrl":"ws://x/a"},
-     {"id":"b","title":"SharedJSContext","type":"page","webSocketDebuggerUrl":"ws://x/b"},
+    [{"id":"a","title":"Steam","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:8080/devtools/page/a"},
+     {"id":"b","title":"SharedJSContext","type":"page","webSocketDebuggerUrl":"ws://127.0.0.1:8080/devtools/page/b"},
      {"id":"c","title":"Friends List","type":"page"}]
     """#
     let targets = try JSONDecoder().decode([CDPTarget].self, from: Data(json.utf8))
     #expect(SteamConnection.sharedJSContext(in: targets)?.id == "b")
+    let others = ["ws://elsewhere.test:8080/devtools/page/b", "ws://127.0.0.1:4321/devtools/page/b", "ws://127.0.0.1:8080/other"].map {
+        CDPTarget(id: "x", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: $0)
+    }
+    #expect(SteamConnection.sharedJSContext(in: others) == nil)
+    #expect(SteamConnection.sharedJSContext(in: others + targets)?.id == "b")
 }
 
 @Test func decideRules() {
@@ -152,9 +157,44 @@ func markerRemovalContinuesPastFailures() throws {
 }
 #endif
 
+@Test func isPortTakenDistinguishesSteamLoginFromForeignServer() {
+    let t0 = Date(timeIntervalSince1970: 1_000)
+    // Sitting on Steam's login / 2FA window for >60s exposes Steam CEF targets without SharedJSContext: not portTaken.
+    let login = [CDPTarget(id: "1", title: "Sign in to Steam", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/1", url: "https://steamloopback.host/login")]
+    #expect(!SteamConnection.isPortTaken(fetched: .success(login), launched: t0, now: t0 + 120))
+
+    // Non-Steam DevTools target after 60s IS portTaken.
+    let foreign = [CDPTarget(id: "2", title: "My Node App", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/2", url: "http://127.0.0.1:8080/")]
+    #expect(!SteamConnection.isPortTaken(fetched: .success(foreign), launched: t0, now: t0 + 30))
+    #expect(SteamConnection.isPortTaken(fetched: .success(foreign), launched: t0, now: t0 + 120))
+
+    // Non-200 HTTP response (SteamError.portTaken) and non-JSON (DecodingError) are immediately portTaken.
+    #expect(SteamConnection.isPortTaken(fetched: .failure(SteamError.portTaken), launched: t0, now: t0 + 5))
+    #expect(SteamConnection.isPortTaken(fetched: .failure(DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "html"))), launched: t0, now: t0 + 5))
+}
+
 @Test func windowsCommandLineQuotesLikeCommandLineToArgvW() {
     #expect(windowsCommandLine([#"C:\Windows\System32\tasklist.exe"#, "/FI", "IMAGENAME eq steam.exe", "/NH"])
         == #"C:\Windows\System32\tasklist.exe /FI "IMAGENAME eq steam.exe" /NH"#)
     // The Run key's value is the exe path in quotes; a folder ending in a backslash keeps it; an empty argument survives.
     #expect(windowsCommandLine([#""C:\Program Files\SRA\a.exe""#, #"C:\My Games\"#, ""]) == #""\"C:\Program Files\SRA\a.exe\"" "C:\My Games\\" """#)
+}
+
+@Test func acceptsIPv6LoopbackSocket() {
+    let ipv6 = CDPTarget(id: "v6", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://[::1]:8080/devtools/page/v6")
+    #expect(SteamConnection.sharedJSContext(in: [ipv6])?.id == "v6")
+    #expect(ipv6.localSocket?.absoluteString == "ws://[::1]:8080/devtools/page/v6")
+    let wrongPort = CDPTarget(id: "bad", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://[::1]:9222/devtools/page/bad")
+    #expect(wrongPort.localSocket == nil)
+}
+
+@Test func portAnsweredBySteamRejectsForeignDevToolsWhenSteamIsStopped() {
+    let foreign = [CDPTarget(id: "1", title: "My Electron App", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/1", url: "http://localhost:3000")]
+    let steamLogin = [CDPTarget(id: "2", title: "Sign in to Steam", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/2", url: "https://steamloopback.host/login")]
+    let shared = [CDPTarget(id: "3", title: "SharedJSContext", type: "page", webSocketDebuggerUrl: "ws://127.0.0.1:8080/devtools/page/3")]
+    #expect(!SteamConnection.portAnsweredBySteam(running: false, targets: foreign, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: false, targets: steamLogin, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: false, targets: shared, portTaken: false))
+    #expect(SteamConnection.portAnsweredBySteam(running: true, targets: foreign, portTaken: false))
+    #expect(!SteamConnection.portAnsweredBySteam(running: true, targets: foreign, portTaken: true))
 }

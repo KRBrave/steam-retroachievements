@@ -33,12 +33,11 @@ actor TrophyTranslator {
 
     /// `force` is the button: retry at once, including texts that came back unchanged, and say what happened.
     func translate(_ panel: PanelPayload, force: Bool = false) async -> PanelPayload {
-        guard panel.state == "matched" else { return panel }
+        guard panel.state == .matched else { return panel }
         let pages = [panel] + panel.subsets
         var texts = pages.map { $0.game?.title ?? "" } + pages.flatMap(\.achievements).compactMap(\.group)
         for row in pages.flatMap(\.achievements) {
-            // A masked hidden trophy has its real text in the secret fields.
-            texts += row.secretTitle == nil ? [row.title, row.description] : [row.secretTitle ?? "", row.secretDescription ?? ""]
+            texts += [row.title, row.description]
         }
         if force {
             retryAt = .distantPast
@@ -68,13 +67,8 @@ actor TrophyTranslator {
         if let title = out.game?.title { out.game?.title = english(title) }
         for i in out.achievements.indices {
             out.achievements[i].group = out.achievements[i].group.map(english)
-            if out.achievements[i].secretTitle == nil {
-                out.achievements[i].title = english(out.achievements[i].title)
-                out.achievements[i].description = english(out.achievements[i].description)
-            } else {
-                out.achievements[i].secretTitle = out.achievements[i].secretTitle.map(english)
-                out.achievements[i].secretDescription = out.achievements[i].secretDescription.map(english)
-            }
+            out.achievements[i].title = english(out.achievements[i].title)
+            out.achievements[i].description = english(out.achievements[i].description)
         }
         return out
     }
