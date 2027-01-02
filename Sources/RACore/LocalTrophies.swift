@@ -10,6 +10,7 @@ public enum LocalTrophies {
         var icon: URL
         var iconData: Data? = nil  // set when the picture is still packed in TROPHY.TRP
         var points: Int? = nil  // Xbox gamerscore; PlayStation points follow the grade
+        var remoteIcon: String? = nil  // an https picture, used when there are no picture bytes
     }
 
     struct TrophySet { var npId, title: String; var trophies: [Trophy] }
@@ -161,7 +162,7 @@ public enum LocalTrophies {
                 total += value
                 if unlocked { earned += value }
                 // Steam's page can't load files from disk, so the icon travels inside the address.
-                let icon = (t.iconData ?? (try? Data(contentsOf: t.icon))).map { "data:image/png;base64," + $0.base64EncodedString() } ?? ""
+                let icon = (t.iconData ?? (try? Data(contentsOf: t.icon))).map { "data:image/png;base64," + $0.base64EncodedString() } ?? t.remoteIcon ?? ""
                 rows.append((s * 1000 + t.id, .init(
                     id: s * 1000 + t.id, title: t.name, description: t.detail,
                     points: value, badgeURL: icon, unlocked: unlocked, hardcore: false,

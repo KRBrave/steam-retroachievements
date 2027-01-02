@@ -5308,7 +5308,7 @@
     markPlatinum(doc);
     // A local game can also be played without Steam: coming back to its page reads its files again.
     const inFront = !!doc.hasFocus?.();
-    if (inFront && !wasInFront && appid === lastAppid && isLocal(current?.payload)) load(appid, "getPanel");
+    if (inFront && !wasInFront && appid === lastAppid && (isLocal(current?.payload) || isConsole(current?.payload))) load(appid, "getPanel");
     wasInFront = inFront;
     watchHistory(surface.history);
     followPage(surface);
@@ -5320,14 +5320,16 @@
     for (const old of doc.querySelectorAll("[data-sra-art]")) if (!wanted || old.dataset.sraArt !== String(appid)) old.remove();
     if (!wanted) return;
     const B = steamUI.classes("GameStatsSection", "MiniAchievements", "AchievementProgressRow");
-    if (!B.AppButtonsContainer || !B.MenuButton) return;
-    for (const bar of doc.querySelectorAll(sel(B.AppButtonsContainer))) {
-      if (bar.querySelector("[data-sra-art]")) continue;
-      const button = el(doc, "div", { class: c(B, "MenuButton") + " Focusable", "data-sra-art": String(appid), title: "Choose artwork",
-        onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) });
-      button.innerHTML = `<div class="${c(B, "DotDotDot")}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg></div>`;
-      bar.insertBefore(button, bar.querySelector(sel(B.FavoriteButton)));
-    }
+    const play = B.Container && B.InPage ? [...doc.querySelectorAll(sel(B.Container))].find((n) => n.matches(sel(B.InPage))) : null;
+    const old = doc.querySelector("[data-sra-art]");
+    // Already where it belongs. A floating one moves under the play bar once Steam has drawn that.
+    if (old && (play ? play.nextElementSibling === old || !old.dataset.floating : true)) return;
+    old?.remove();
+    const button = el(doc, "button", { class: "sra-btn", onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) }, "Choose artwork");
+    const row = el(doc, "div", { "data-sra-art": String(appid), "data-floating": play ? "" : "1",
+      style: play ? "display: flex; justify-content: flex-end; padding: 6px 16px" : "position: fixed; right: 24px; bottom: 56px; z-index: 900" }, button);
+    ensureStyle(doc);
+    play ? play.after(row) : doc.body.append(row);
   }, () => {
     if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }
   }].map(safe);
@@ -5469,14 +5471,15 @@
           continue;
         }
         if (s.console) {
-          s.next = Date.now() + 10000;
+          s.next = Date.now() + 3000;
           const panel = await askPanel("getPanel", s.console, {});
           const fresh = (panel?.achievements ? setsOf(panel).flatMap((sp) => sp.achievements) : []).filter((r) => r.unlocked && r.unlockedAt >= s.since - 60 && !toasted.has(`${appid}:${r.id}:${r.unlockedAt}`));
           for (const r of fresh) {
             toasted.add(`${appid}:${r.id}:${r.unlockedAt}`);
             toast(appid, { id: r.id, title: r.title, description: r.description, image: r.badgeURL, date: r.unlockedAt });
           }
-          if (fresh.length) feedSteam(appid, panel);
+          // Redraw the game's page if it is the one open; otherwise only Steam's own achievement pages.
+          if (fresh.length) current?.appid === appid ? render(panel) : feedSteam(appid, panel);
           continue;
         }
         for (const u of await call("unlocks", { since: s.since })) {

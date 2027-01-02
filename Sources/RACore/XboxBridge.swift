@@ -140,7 +140,7 @@ enum XboxLibrary {
     }
 
     /// An XDBF file: the game's name and its achievements with their pictures.
-    static func achievements(_ data: Data) -> (title: String, list: [LocalTrophies.Trophy])? {
+    static func achievements(_ data: Data, titleId: String = "") -> (title: String, list: [LocalTrophies.Trophy])? {
         let b = [UInt8](data)
         guard b.count >= 24, be(b, 0, 4) == 0x58444246 else { return nil }
         let slots = Int(be(b, 8, 4)), used = Int(be(b, 12, 4)), free = Int(be(b, 16, 4))
@@ -170,6 +170,10 @@ enum XboxLibrary {
         let list = found.map { pair -> LocalTrophies.Trophy in
             var trophy = pair.0
             trophy.iconData = images[pair.1]
+            // Xenia saves a picture only once it's earned; Microsoft's server has them all, by the same number.
+            if trophy.iconData == nil, !titleId.isEmpty {
+                trophy.remoteIcon = "https://image-ssl.xboxlive.com/global/t.\(titleId.lowercased())/ach/0/\(String(pair.1, radix: 16))"
+            }
             return trophy
         }
         return (title, list.sorted { $0.id < $1.id })
@@ -207,7 +211,7 @@ extension BridgeHandler {
         }
         let content = XboxLibrary.contentFolders(settings.directory, LocalTrophies.unquote(shortcut.exe))
         guard let gpd = XboxLibrary.gpd(content, titleId: found.id, profile: settings.profile),
-              let data = PS3File.read(gpd, limit: 64 << 20), let parsed = XboxLibrary.achievements(data) else {
+              let data = PS3File.read(gpd, limit: 64 << 20), let parsed = XboxLibrary.achievements(data, titleId: found.id) else {
             return fail("No Xbox 360 achievements saved yet. Start the game once in Xenia Canary, signed in to a profile.")
         }
         guard !parsed.list.isEmpty else {
