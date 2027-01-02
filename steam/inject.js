@@ -5316,20 +5316,21 @@
     const surface = steamUI.surface();
     if (!surface || surface.bpm) return;
     const doc = surface.doc, appid = steamUI.appid(surface);
-    const wanted = appid && /\/library\/app\//.test(surface.route) && appStore.GetAppOverviewByAppID(appid) && !steamUI.isShortcut(appid);
+    // Every game's page, bought on Steam or added to it: an icon beside the cogwheel.
+    const wanted = appid && /\/library\/app\//.test(surface.route) && appStore.GetAppOverviewByAppID(appid) && !library.games.has(appid);
     for (const old of doc.querySelectorAll("[data-sra-art]")) if (!wanted || old.dataset.sraArt !== String(appid)) old.remove();
     if (!wanted) return;
     const B = steamUI.classes("GameStatsSection", "MiniAchievements", "AchievementProgressRow");
-    const play = B.Container && B.InPage ? [...doc.querySelectorAll(sel(B.Container))].find((n) => n.matches(sel(B.InPage))) : null;
-    const old = doc.querySelector("[data-sra-art]");
-    // Already where it belongs. A floating one moves under the play bar once Steam has drawn that.
-    if (old && (play ? play.nextElementSibling === old || !old.dataset.floating : true)) return;
-    old?.remove();
-    const button = el(doc, "button", { class: "sra-btn", onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) }, "Choose artwork");
-    const row = el(doc, "div", { "data-sra-art": String(appid), "data-floating": play ? "" : "1",
-      style: play ? "display: flex; justify-content: flex-end; padding: 6px 16px" : "position: fixed; right: 24px; bottom: 56px; z-index: 900" }, button);
-    ensureStyle(doc);
-    play ? play.after(row) : doc.body.append(row);
+    if (!B.AppButtonsContainer || !B.MenuButton) return;
+    for (const bar of doc.querySelectorAll(sel(B.AppButtonsContainer))) {  // the play bar and its sticky copy
+      if (bar.querySelector("[data-sra-art]")) continue;
+      const button = el(doc, "div", { class: c(B, "MenuButton") + " Focusable", "data-sra-art": String(appid), title: "Choose artwork",
+        onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) });
+      button.innerHTML = `<div class="${c(B, "DotDotDot")}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg></div>`;
+      // The cogwheel is the first of the bar's buttons. after() works however deeply Steam nests it.
+      const gear = bar.querySelector(sel(B.MenuButton));
+      gear ? gear.after(button) : bar.prepend(button);
+    }
   }, () => {
     if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }
   }].map(safe);
