@@ -240,6 +240,8 @@ public final class BridgeHandler: BridgeHandling {
                 return try encode(await TrophyTranslator.shared.translate(provider.official(provider.panel(provider.snapshot())), force: true))
             }
             return try encode(await panel(shortcut, fresh: false, artwork: true, first: false))
+        case "importPS4":
+            return try encode(try await importPS4(try d.decode(PS4ImportRequest.self, from: params)))
         case "configurePS4":
             return try encode(try await configurePS4(try d.decode(PS4Selection.self, from: params)))
         case "configureVita":

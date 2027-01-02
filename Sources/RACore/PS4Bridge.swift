@@ -1,7 +1,7 @@
 import Foundation
 
 struct PS4Settings: Codable {
-    var program, directory, profile: String?
+    var program, directory, profile, old: String?
     var folders: [String]?
 
     static func load(_ file: URL?) -> PS4Settings {
@@ -63,15 +63,15 @@ enum PS4Library {
 extension BridgeHandler {
     struct PS4Folder: Encodable { var path: String; var fromEmulator: Bool }
     struct PS4Options: Encodable {
-        var program, path, profile: String?
+        var program, path, profile, old: String?
         var customProgram, custom: Bool
         var profiles: [String]
         var folders: [PS4Folder]
     }
     /// One change at a time; an empty string goes back to automatic.
-    struct PS4Selection: Decodable { var locate: Bool?; var program, directory, profile, addFolder, removeFolder: String? }
+    struct PS4Selection: Decodable { var locate, locateOld: Bool?; var program, directory, profile, addFolder, removeFolder: String? }
 
-    private var ps4File: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("shadps4.json") }
+    var ps4File: URL? { folderFile?.deletingLastPathComponent().appendingPathComponent("shadps4.json") }
 
     private static func ps4Program(_ settings: PS4Settings, _ shortcuts: [ShortcutLine]) -> String? {
         settings.program ?? shortcuts.lazy.map { LocalTrophies.unquote($0.exe) }.first { isShadPS4($0) }
@@ -92,7 +92,7 @@ extension BridgeHandler {
         let root = settings.directory.map { URL(fileURLWithPath: $0) } ?? PS4Library.defaultDirectory(program)
         let own = settings.folders ?? []
         let theirs = root.map(PS4Library.installDirs) ?? []
-        return .init(program: program, path: root?.path, profile: settings.profile,
+        return .init(program: program, path: root?.path, profile: settings.profile, old: settings.old,
                      customProgram: settings.program != nil, custom: settings.directory != nil,
                      profiles: root.map { LocalTrophies.list($0.appendingPathComponent("home")).sorted() } ?? [],
                      folders: theirs.map { .init(path: $0, fromEmulator: true) } + own.filter { !theirs.contains($0) }.map { .init(path: $0, fromEmulator: false) })
@@ -105,6 +105,11 @@ extension BridgeHandler {
             guard let picked = await actions.chooseFile() else { return .init() }
             guard Self.isShadPS4(picked) else { return .init(error: "Choose shadPS4.exe or the shadPS4 launcher.") }
             config.program = picked
+        }
+        if selection.locateOld == true {
+            guard let picked = await actions.chooseFile() else { return .init() }
+            guard Self.isShadPS4(picked) else { return .init(error: "Choose the older shadPS4's shadps4.exe.") }
+            config.old = picked
         }
         if let program = selection.program, program.isEmpty { config.program = nil }
         if let dir = selection.directory {

@@ -3627,6 +3627,7 @@
       }
       if (s.ps4) {
         const ps = s.ps4, ps4Error = el(doc, "div", { class: "sra-error", role: "alert" });
+        const importLog = el(doc, "div", {});
         const save = safe(async (change) => {
           ps4Error.textContent = "";
           const result = await call("configurePS4", change, 600000);
@@ -3653,6 +3654,28 @@
           head(doc, "Game folders"),
           ...ps.folders.map((f) => line(f.path, f.fromEmulator ? "Set in shadPS4" : "Added here", !f.fromEmulator && button("Remove", () => save({ removeFolder: f.path })))),
           button("Add folder…", safe(() => chooseFolder((path) => ({ addFolder: path })))),
+          head(doc, "Import trophies"),
+          el(doc, "div", { class: "sra-muted" }, "Newer shadPS4 can't unpack trophy lists without a key. An older one (0.5.0) can: each game opens in it for a few seconds, and its trophies are copied over. Keep it in its own folder, and close shadPS4 first."),
+          line("Older shadPS4", ps.old ?? "Not set", button(ps.old ? "Change…" : "Locate…", () => save({ locateOld: true }))),
+          ps.old && el(doc, "button", { class: "sra-btn", onclick: safe(async (e) => {
+            const start = e.currentTarget;
+            start.disabled = true;
+            importLog.textContent = "Looking for games…";
+            try {
+              const found = await call("importPS4", {}, 60000);
+              if (found.error) { importLog.textContent = found.error; return; }
+              if (!found.games.length) { importLog.textContent = "No games with trophies found. Add your game folder above."; return; }
+              importLog.textContent = "";
+              for (const [i, game] of found.games.entries()) {
+                const row = el(doc, "div", { class: "sra-muted" }, `${i + 1}/${found.games.length} ${game.title}: working…`);
+                importLog.append(row);
+                let result;
+                try { result = await call("importPS4", { titleId: game.titleId }, 180000); } catch (error) { result = { error: String(error?.message ?? error) }; }
+                row.textContent = `${i + 1}/${found.games.length} ${game.title}: ${result.error ?? result.message}`;
+              }
+            } finally { start.disabled = false; }
+          }) }, "Import trophies"),
+          importLog,
           ps4Error]);
       }
       if (s.vita) {

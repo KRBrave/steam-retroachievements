@@ -150,6 +150,23 @@ private func big(_ value: UInt64, _ bytes: Int) -> [UInt8] {
     #expect(XboxLibrary.identify(path)?.id == "4D5307E6")
 }
 
+@Test func importsOldShadPs4Trophies() throws {
+    let root = temp()
+    let old = root.appendingPathComponent("user"), data = root.appendingPathComponent("new")
+    let set = old.appendingPathComponent("game_data/CUSA00009/TrophyFiles/trophy00")
+    let xml = #"<trophyconf><npcommid>NPWR00009_00</npcommid><trophy id="000" unlockstate="true" timestamp="5"><name>A</name></trophy></trophyconf>"#
+    try write(Data(xml.utf8), set.appendingPathComponent("Xml/TROP.XML"))
+    try write(Data(), set.appendingPathComponent("Icons/TROP000.PNG"))
+    let save = data.appendingPathComponent("home/1000/trophy/NPWR00009_00.xml")
+    try write(Data(#"<trophyconf><trophy id="000" ttype="B"/></trophyconf>"#.utf8), save)
+
+    let result = try PS4Import.copy(from: PS4Import.unpacked(old, titleId: "CUSA00009"), into: data, user: "1000")
+    #expect(result.sets == 1)
+    #expect(result.unlocks == 1)
+    #expect(PS4Import.unlocked(try String(contentsOf: save, encoding: .utf8)) == ["000": "5"])
+    #expect(LocalTrophies.exists(data.appendingPathComponent("trophy/NPWR00009_00/Icons/TROP000.PNG")))
+}
+
 @Test func leavesOtherShortcutsAlone() {
     #expect(LocalTrophies.panel(for: ShortcutInfo(appid: 3, name: "g", exe: "retroarch.exe", launchOptions: "")) == nil)
 }
