@@ -5327,9 +5327,10 @@
       const button = el(doc, "div", { class: c(B, "MenuButton") + " Focusable", "data-sra-art": String(appid), title: "Choose artwork",
         onclick: () => openArtwork(appid, appStore.GetAppOverviewByAppID(appid)?.display_name) });
       button.innerHTML = `<div class="${c(B, "DotDotDot")}"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg></div>`;
-      // The cogwheel is the first of the bar's buttons. after() works however deeply Steam nests it.
-      const gear = bar.querySelector(sel(B.MenuButton));
-      gear ? gear.after(button) : bar.prepend(button);
+      // Left of the cogwheel. Steam wraps it in a box that stacks its contents, so go in front of that box, in the bar's own row.
+      let spot = bar.querySelector(sel(B.MenuButton));
+      while (spot && spot.parentElement !== bar) spot = spot.parentElement;
+      spot ? spot.before(button) : bar.prepend(button);
     }
   }, () => {
     if (pendingOpen && desktopDoc()) { const open = pendingOpen; pendingOpen = null; open(); }
